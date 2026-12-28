@@ -9,7 +9,7 @@
 > **不熟悉终端？** 在 Antigravity 里新开一个对话，发这句话给它：
 >
 > ```text
-> 请按 https://github.com/Lumidarin/agy-capsule/blob/main/docs/macos-install.md 帮我安装 agy-capsule。
+> 请按 https://github.com/hippoibj/agy-capsule/blob/develop/docs/macos-install.md 帮我安装 agy-capsule。
 > ```
 >
 > 它会替你完成第 1～3 步。之后你只需要自己完成[第 4 步](#第-4-步启用插件)。AI 没法替你重启 Antigravity，因为它自己就运行在 Antigravity 里。
@@ -19,9 +19,9 @@
 如果你是替用户安装的 AI 助手，请按以下要求操作：
 
 1. 准备最新版代码：
-   - 用户已有 agy-capsule 的 git 文件夹时，只有同时满足以下条件才复用它：`git remote get-url origin` 指向 `https://github.com/Lumidarin/agy-capsule`、当前在 `main` 分支、`git status --porcelain` 没有输出。满足就运行 `git pull --ff-only origin main`，再确认 `git rev-parse HEAD` 与 `git rev-parse FETCH_HEAD` 输出相同；不同说明本地有额外提交，改用下一条的新目录，不要重置用户的分支。
-   - 不满足，或者没有现成的文件夹，就把仓库 `git clone` 到一个新的空目录（例如 `~/agy-capsule`，已被占用就换个名字）。不要改动用户原来的文件夹。
-   - 没有 git 的话，重新下载 main 分支的 zip 并解压到新目录。不要使用「下载」里已有的旧解压文件夹，那可能是旧版。
+   - 用户已有 agy-capsule 的 git 文件夹时，只有同时满足以下条件才复用它：`git remote get-url origin` 指向 `https://github.com/hippoibj/agy-capsule`、当前在 `develop` 分支、`git status --porcelain` 没有输出。满足就运行 `git pull --ff-only origin develop`，再确认 `git rev-parse HEAD` 与 `git rev-parse FETCH_HEAD` 输出相同；不同说明本地有额外提交，改用下一条的新目录，不要重置用户的分支。
+   - 不满足，或者没有现成的文件夹，就把仓库用 `git clone -b develop` 克隆到一个新的空目录（例如 `~/agy-capsule`，已被占用就换个名字）。不要改动用户原来的文件夹。
+   - 没有 git 的话，重新下载 develop 分支的 zip 并解压到新目录。不要使用「下载」里已有的旧解压文件夹，那可能是旧版。
    - 拿不到最新代码时就停下，把报错告诉用户，不要用旧代码安装。
 2. 在这个文件夹里运行 `sh install.sh`，确认输出里有「已安装/更新 agy-capsule」。
 3. 运行第 3 步「方法一」的 `osacompile` 命令，生成 `Antigravity-CDP` 启动图标。
@@ -38,9 +38,9 @@
 
 - **用 git**（以后更新最方便）：打开「终端」，运行
   ```sh
-  git clone https://github.com/Lumidarin/agy-capsule.git ~/agy-capsule
+  git clone -b develop https://github.com/hippoibj/agy-capsule.git ~/agy-capsule
   ```
-- **下载压缩包**：打开 [仓库主页](https://github.com/Lumidarin/agy-capsule)，点绿色的 **Code → Download ZIP**，然后双击解压。
+- **下载压缩包**：打开 [develop 分支](https://github.com/hippoibj/agy-capsule/tree/develop)，点绿色的 **Code → Download ZIP**，然后双击解压。默认的 `main` 分支仍是原版完整插件。
 
 ### 第 2 步：用终端运行安装脚本
 
@@ -56,7 +56,7 @@
 
 ### 第 3 步：做一个带参数的启动图标（让底栏胶囊显示）
 
-输入框下方的底栏胶囊，需要 Antigravity 带上 `--remote-debugging-port=0` 参数启动才能显示。不做这一步，侧栏统计照样能用，只是底栏胶囊不会出现。
+输入框下方的底栏胶囊，需要 Antigravity 带上 `--remote-debugging-port=0` 参数启动才能显示。不做这一步，侧栏仍可查看额度，只是底栏胶囊不会出现。
 
 macOS 的替身（快捷方式）不能像 Windows 那样直接附带启动参数，所以需要自己做一个**带参数的启动图标**。只用做一次，以后都从这个图标打开 Antigravity。下面三种方法任选一种。
 
@@ -106,7 +106,7 @@ osacompile -o /Applications/Antigravity-CDP.app -e 'do shell script "open -a Ant
 
 ### 怎么确认成功
 
-- 侧栏能看到上下文和 token 统计。
+- 侧栏能看到额度。
 - 输入框下方出现底栏胶囊，侧栏顶部没有「底栏胶囊未启用」的提示。
 - 底栏胶囊没出现时，可以在终端运行下面的命令作为排查线索。第一行的数字是文件里记录的端口，可能来自上一次启动，不能证明这次已经打开；判断是否成功仍以底栏胶囊是否出现为准：
 
@@ -116,13 +116,13 @@ osacompile -o /Applications/Antigravity-CDP.app -e 'do shell script "open -a Ant
 
 ### 更新与卸载
 
-- **更新**：用 git 下载的，在 agy-capsule 文件夹里运行 `git pull`，再运行 `sh update.sh`。用压缩包下载的，重新下载并解压，然后在新文件夹里运行 `sh update.sh`。插件会自动重启，不用重新启用；从不支持自动重载的旧版首次更新时，需手动重启插件一次。
+- **更新**：用 git 下载的，在 agy-capsule 文件夹里确认当前是 `develop` 分支后运行 `git pull`，再运行 `sh update.sh`。用压缩包下载的，重新下载 develop 分支并解压，然后在新文件夹里运行 `sh update.sh`。插件会自动重启，不用重新启用；从不支持自动重载的旧版首次更新时，需手动重启插件一次。
 - **卸载**：在 agy-capsule 文件夹里运行 `sh uninstall.sh`。插件设置会保留。
 
 ### 遇到问题
 
 - **Plugins 面板里找不到插件**：先确认第 2 步是在终端里运行的，不是双击运行的。然后在终端运行 `ls ~/.gemini/config/plugins`，输出里应该有 `agy-capsule`。
-- **侧栏打不开或一片空白**：请[提交 issue](https://github.com/Lumidarin/agy-capsule/issues)，附上日志文件 `~/.gemini/antigravity/sidecar_data/agy-capsule/agy_capsule/logs/sidecar.log`。在访达里按 `Cmd + Shift + G`，粘贴这个路径，就能找到这个文件。
+- **侧栏打不开或一片空白**：请[提交 issue](https://github.com/hippoibj/agy-capsule/issues)，附上日志文件 `~/.gemini/antigravity/sidecar_data/agy-capsule/agy_capsule/logs/sidecar.log`。在访达里按 `Cmd + Shift + G`，粘贴这个路径，就能找到这个文件。
 - **侧栏顶部有提示**：按提示操作即可。解决不了的话，提 issue 时附上提示的截图。
 
 ### 注意事项
@@ -141,7 +141,7 @@ This guide covers everything needed to use agy-capsule on a Mac: downloading, in
 > **Not comfortable with Terminal?** Start a new conversation in Antigravity and send it this:
 >
 > ```text
-> Please install agy-capsule for me following https://github.com/Lumidarin/agy-capsule/blob/main/docs/macos-install.md
+> Please install agy-capsule for me following https://github.com/hippoibj/agy-capsule/blob/develop/docs/macos-install.md
 > ```
 >
 > It will handle steps 1–3. Then you only need to do [Step 4](#step-4-enable-the-plugin) yourself. The AI can't restart Antigravity for you, because it runs inside Antigravity.
@@ -151,9 +151,9 @@ This guide covers everything needed to use agy-capsule on a Mac: downloading, in
 If you are an AI assistant installing this for the user:
 
 1. Get the latest code:
-   - Reuse an existing agy-capsule git folder only if all of these hold: `git remote get-url origin` points to `https://github.com/Lumidarin/agy-capsule`, the current branch is `main`, and `git status --porcelain` prints nothing. If so, run `git pull --ff-only origin main`, then check that `git rev-parse HEAD` and `git rev-parse FETCH_HEAD` print the same commit. If they differ, the local branch has extra commits: use a new folder as in the next item instead, and don't reset the user's branch.
-   - Otherwise, or if there is no existing folder, `git clone` the repository into a new empty folder (for example `~/agy-capsule`; pick another name if it's taken). Don't touch the user's existing folder.
-   - If git isn't available, download and unzip a fresh copy of the main branch zip into a new folder. Don't reuse an old unzipped folder in Downloads; it may be outdated.
+   - Reuse an existing agy-capsule git folder only if all of these hold: `git remote get-url origin` points to `https://github.com/hippoibj/agy-capsule`, the current branch is `develop`, and `git status --porcelain` prints nothing. If so, run `git pull --ff-only origin develop`, then check that `git rev-parse HEAD` and `git rev-parse FETCH_HEAD` print the same commit. If they differ, the local branch has extra commits: use a new folder as in the next item instead, and don't reset the user's branch.
+   - Otherwise, or if there is no existing folder, `git clone -b develop` the repository into a new empty folder (for example `~/agy-capsule`; pick another name if it's taken). Don't touch the user's existing folder.
+   - If git isn't available, download and unzip a fresh copy of the develop branch zip into a new folder. Don't reuse an old unzipped folder in Downloads; it may be outdated.
    - If you can't get the latest code, stop and show the user the error. Don't install from old code.
 2. In that folder, run `sh install.sh` and confirm the output says "Installed/updated agy-capsule".
 3. Run the `osacompile` command from Step 3, Option 1 to create the `Antigravity-CDP` launcher.
@@ -170,9 +170,9 @@ Pick one:
 
 - **With git** (easiest to update later): open **Terminal** and run
   ```sh
-  git clone https://github.com/Lumidarin/agy-capsule.git ~/agy-capsule
+  git clone -b develop https://github.com/hippoibj/agy-capsule.git ~/agy-capsule
   ```
-- **As a zip**: on the [repository page](https://github.com/Lumidarin/agy-capsule), click the green **Code → Download ZIP**, then double-click the zip to unpack it.
+- **As a zip**: open the [develop branch](https://github.com/hippoibj/agy-capsule/tree/develop), click the green **Code → Download ZIP**, then double-click the zip to unpack it. The default `main` branch is still the full upstream plugin.
 
 ### Step 2: Run the installer in Terminal
 
@@ -188,7 +188,7 @@ Pick one:
 
 ### Step 3: Create a launcher with the debugging flag (for the footer capsule)
 
-The footer capsule under the input box only appears when Antigravity starts with `--remote-debugging-port=0`. Without this step the sidebar stats still work; only the footer capsule is missing.
+The footer capsule under the input box only appears when Antigravity starts with `--remote-debugging-port=0`. Without this step the sidebar still shows quota; only the footer capsule is missing.
 
 macOS aliases can't pass command-line flags the way Windows shortcuts do, so create a **launcher icon** once and open Antigravity from it from now on. Pick any of the three options below.
 
@@ -238,7 +238,7 @@ An `Antigravity-CDP` app appears in your Applications folder.
 
 ### How to verify
 
-- The sidebar shows context and token stats.
+- The sidebar shows quota.
 - The footer capsule appears under the input box, and there is no "Footer capsule is off" banner at the top of the sidebar.
 - If the footer capsule doesn't appear, the command below is a troubleshooting clue. The number on the first line is the port recorded in the file, which may come from an earlier launch, so it doesn't prove the port is open now; the capsule appearing is what confirms success:
 
@@ -248,13 +248,13 @@ An `Antigravity-CDP` app appears in your Applications folder.
 
 ### Updating and uninstalling
 
-- **Update**: if you used git, run `git pull` in the agy-capsule folder, then `sh update.sh`. If you used a zip, download and unpack it again, then run `sh update.sh` in the new folder. The plugin restarts itself; there's no need to enable it again. The first update from an older version without automatic reload needs one manual plugin restart.
+- **Update**: if you used git, confirm the folder is on `develop`, run `git pull`, then `sh update.sh`. If you used a zip, download and unpack the develop branch again, then run `sh update.sh` in the new folder. The plugin restarts itself; there's no need to enable it again. The first update from an older version without automatic reload needs one manual plugin restart.
 - **Uninstall**: run `sh uninstall.sh` in the agy-capsule folder. Your preferences are kept.
 
 ### Troubleshooting
 
 - **The plugin isn't in the Plugins panel**: make sure Step 2 was run in Terminal, not by double-clicking. Then run `ls ~/.gemini/config/plugins` in Terminal; the output should include `agy-capsule`.
-- **The sidebar won't open or is blank**: please [open an issue](https://github.com/Lumidarin/agy-capsule/issues) and attach the log file `~/.gemini/antigravity/sidecar_data/agy-capsule/agy_capsule/logs/sidecar.log`. In Finder, press `Cmd + Shift + G` and paste that path to find it.
+- **The sidebar won't open or is blank**: please [open an issue](https://github.com/hippoibj/agy-capsule/issues) and attach the log file `~/.gemini/antigravity/sidecar_data/agy-capsule/agy_capsule/logs/sidecar.log`. In Finder, press `Cmd + Shift + G` and paste that path to find it.
 - **The sidebar shows a notice**: follow what it says. If that doesn't fix it, attach a screenshot of the notice to your issue.
 
 ### Notes

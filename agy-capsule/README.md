@@ -1,83 +1,22 @@
-# agy-capsule
+# agy-capsule（精简额度版）
 
-Real-time context window usage, multi-model quota, cache status, generation speed, and turn telemetry plugin for Antigravity.
+面向 Antigravity 桌面 App 的额度插件。输入框底栏显示 Gemini 与 Claude / GPT 的剩余额度和重置时间，侧栏提供额度明细和设置。
 
-## Composer Footer & Popovers
+相对原版删除、保留、变更和新增的内容见仓库根目录 [README.md](../README.md)。
 
-Injects a shadow-DOM metrics strip into the Antigravity composer footer via the local DevTools (CDP) endpoint:
+## 安装 / 更新 / 卸载
 
-- **Enhanced model capsule** (optional, off by default): A model panel that matches the native look. Click a model to keep your current effort level.
-- **Context capsule**: Live context usage percentage (`0 / --` before the first turn), optional **Generation speed** (latest completed request in the current turn), and optional **Effects** (breathing dot while generating: red `<10 tok/s`, yellow `10–25 tok/s`, green `≥25 tok/s`; retains speed color for 15s after completion before graying out).
-- **Quota capsule**: Matched model pool quotas (`5 Hours` and `Weekly`) across `Gemini`, `Claude`, `Argon`, and `Carbon`, with reset countdowns. When no subscription quota is returned and Antigravity confirms the account uses Cloud pay-as-you-go billing, the entire quota capsule is hidden.
-- **Third capsule — Request failure & First-token wait alert** (both optional; request failure takes priority):
-  - **Request failure**: Appears in red when a request fails, classifying `Quota exhausted`, `Rate limited` (429 + retry wait when reported), `Disconnected`, `Authentication error`, `Service busy`, or `Unknown reason` with raw diagnostics in its panel.
-  - **First-token wait alert**: An amber capsule appears when a wait reaches the threshold (default `30s`, range `1–999s`). `Wait×2 40s` means two intervals reached the threshold this turn, including a current estimate of 40 seconds. Active tools and streaming stop the live clock. Earlier slow waits remain visible in the panel.
-- **Hover & click-to-pin**: Hover any capsule to open its popover panel; click to pin it open (click again, click outside, or press `Escape` to close).
-- **4-level narrow-width progressive fallback**: When composer width shrinks, degrades in stages (collapses Turbo selector / hides speed and error label → hides secondary quota window → hides quota and context percentages down to icon-only → ellipsis-truncates the model selector and hides remaining capsules if space is exhausted) to preserve hover access without overlap.
+在仓库根目录运行：
 
-## Sidebar (`… → Extensions → agy-capsule`)
-
-Provides **Statistics** and **Settings** tabs at the top (settings live exclusively in the Sidebar; the composer footer displays capsules and popovers). Theme always follows host CSS variables (`Source Han Sans` with local system-UI font fallbacks).
-
-- **Languages** (`en` / `zh-CN` / `zh-TW`): Independent **Display language** (`en` default, for stats/panels) and **Settings language** (`zh-CN` default, for the Settings UI).
-- **Appearance**:
-  - **Panel height**: `natural` (default) or `matched`
-  - **Panel spacing**: `compact` (default), `standard`, or `spacious`
-  - **Label casing**: `lowercase` (default) or `titlecase`
-  - **Quota indicator**: `ring` (default) or `bar`
-  - **Cache indicator**: `icon` (default), `ring`, or `bar` (linear progress over elapsed idle time: green → yellow → full red)
-  - **Reset countdown**: `compact` (default) or `localized`
-- **Features** (unified section):
-  - **Enhanced model capsule**: `false` — with **Keep native button** (`true`), **Hide model tags** (`false`), **Hide default effort** (`false`), and **Customize models** (`false`, persists `hiddenModels` in `settings.json`)
-    - **Effort bar**: `false` — replaces hover submenus with an animated slider and keeps the menu open after selecting a model. Right-click the slider for animation, tick mark, and style options.
-  - **Highlight active model**: `false` (dims non-active quota pools when enabled)
-  - **Hide absent quota windows**: `true` (hides empty windows such as Argon's missing 5h window on AI Pro)
-  - **Cache expiry alert**: `true` with configurable yellow/red thresholds (`cacheWarnMin`: `3m`, `1–998`; `cacheColdMin`: `4m`, `2–999`; synced with panel Cache row)
-  - **Context overload alert**: `true` (capsule text turns yellow above 75% and red above 90%)
-  - **Request failure alert**: `true`
-  - **Restart recovery notice**: `true` (if the debug port is unavailable after a launch without the debugging flag and the footer capsule previously worked, shows a sidebar notice with Windows shortcut detection / one-click restore and sends at most one desktop notification per session)
-  - **Generation speed** (`true`) + **Effects** (`false`; automatically forced off when speed is disabled)
-  - **Context breakdown**: `true`; `columns` (default) or `rows`, `square` (default) or `dot` markers, with toggleable and drag-reorderable column fields (`Name`: `true`, `Value`: `true`, `%`: `false`; default order `label,value,percent`)
-  - **Last request**: `true` (shows `TTFT–total duration` range and generation speed)
-  - **Turn metrics**: `false`; `columns` (default) or `rows`, `square` (default) or `dot` markers
-  - **First-token wait alert**: `true` with configurable threshold (`queueWarnSec`: `30s`, `1–999`)
-- **Usage history** (dedicated section at the bottom of Settings, with `?` scope tooltip):
-  - **Token activity**: `false` (sidebar statistics only: today / this week / this month / all-time usage and a daily or weekly activity map of the past year, with four-part breakdowns on hover; nothing is read while it is off)
-  - **Usage by model**: `false` (sidebar statistics only: stacked bars per model family by day, week or month with paging to earlier periods, and a per-family list with tokens, share, four-part breakdown and per-tier hover split; shares the scan above, and nothing is read while both are off)
-
-## Telemetry & Metric Definitions
-
-- **Ground-truth SQLite telemetry**: Reads exact API token counts (`uncached_input`, `cached_input`, `output_tokens`, `thinking_tokens`) from the current host's `conversations/<id>.db` and resolves context limits from model metadata. Custom data roots are identified via `ANTIGRAVITY_EXECUTABLE_DATA_DIR`. Without a host path, the plugin looks for that chat ID under `~/.gemini/{antigravity,antigravity-ide,antigravity-cli}`.
-- **Compaction-aware breakdown**: Computes active context usage from the latest billed turn (`uncached_input + cached_input`) and resets 4-category accumulation (`Turn0`, `Read`, `Think`, `Write`) at the latest compaction checkpoint (`step_type = 23` or token-drop fallback).
-- **Generation speed**: `total output ÷ (TTFT + streaming time)` for the latest completed model request (`output = reply + thinking`; excludes tool execution; missing or zero timings yield `—`).
-- **Last request**: Covers only the most recent recorded model request (`TTFT–request duration` and speed); unrelated to full-turn totals.
-- **Turn metrics**: Aggregates elapsed wall-clock time (including queueing, waits, and tool execution), request count (recorded retries included; pure preflight/injected responses excluded), `Write`, and `Think` tokens starting from the latest sent user message.
-- **Cache expiry estimate**: The warning / cold status (default `3m` / `4m`, configurable in Settings) is estimated locally from elapsed time since the last recorded step; actual cache hits depend on the server.
-- **First-token wait alert** combines reported request TTFT with local step timing. The live estimate may start when processing the message begins or after a previous step finishes; it does not use the time the message was queued. The cause is unknown. The count resets when processing the next message begins.
-- **Usage history**: Sums `input_tokens` (uncached), `cache_read_tokens`, `cache_write_tokens` and `output_tokens` of every recorded model request across `conversations/*.db` in the current product data folder, dated in the local time zone (weeks start on Monday). Totals include cache reads (usually dominant in long chats, with no direct conversion to quota consumption) and are not a bill; deleted conversations are excluded, and a response stored in several files counts once with a deterministic tie-breaker. Databases are read incrementally with event-loop yields and only while at least one usage option is on and Statistics is open; idle closed databases without a non-empty `-wal` are opened with `immutable=1`, while active or recently modified databases use plain read-only with before/after `.db`/`-wal` fingerprint verification (discarding torn mid-read changes for the next scan). Models prefer `model_display_name` with fallback to `response_model` (or "Unknown model") and strip effort-tier suffixes to group by model family by default (tier splits appear on hover; beyond 6 families, the smallest share "Other models"). Totals stay in memory only.
-
-## Install / Update / Uninstall
-
-Run the scripts from the repository root:
-
-| Action | Windows | macOS / Linux |
+| 操作 | Windows | macOS / Linux |
 |---|---|---|
-| Install | `install.bat` | `sh install.sh` |
-| Update | `update.bat` *(pull latest code first)* | `sh update.sh` *(pull latest code first)* |
-| Uninstall | `uninstall.bat` | `sh uninstall.sh` |
+| 安装 | `install.bat` | `sh install.sh` |
+| 更新 | 先拉取 `develop` 最新代码，再运行 `update.bat` | 先拉取 `develop` 最新代码，再运行 `sh update.sh` |
+| 卸载 | `uninstall.bat` | `sh uninstall.sh` |
 
-- Install and update sync this plugin directory to `~/.gemini/config/plugins/agy-capsule` (`%USERPROFILE%\.gemini\config\plugins\agy-capsule` on Windows) and prune stale files from prior versions.
-- Preferences are stored separately at `~/.gemini/config/agy-capsule/settings.json` (`%USERPROFILE%\.gemini\config\agy-capsule\settings.json` on Windows) and are preserved across updates and uninstalls (missing keys fall back to defaults).
-- **Self-reload watcher**: Polls installed runtime files every 1s (honoring `.update-in-progress` batch markers) and cleans up/exits after a 1.5s quiet period so Antigravity restarts the sidecar and reconnects open sidebars automatically. Updating from older versions without this watcher requires one manual plugin restart.
+- 安装和更新会把本插件目录同步到 `~/.gemini/config/plugins/agy-capsule`（Windows 为 `%USERPROFILE%\.gemini\config\plugins\agy-capsule`），并清理旧版残留文件。
+- 设置保存在 `~/.gemini/config/agy-capsule/settings.json`（Windows 为 `%USERPROFILE%\.gemini\config\agy-capsule\settings.json`），更新和卸载都会保留。
 
-## Credits & Notices
+## 许可
 
-- Selected features and visual/engineering ideas (multi-language support, panel visuals, active-model highlighting, click-to-pin, generation speed/effects, cache & quota tooltips, overload alerts, error classification, absent window hiding, style isolation, SQLite snapshot caching, incremental CDP pushes, and install maintenance) were adapted and reimplemented from [z21100644's PR #1](https://github.com/Lumidarin/agy-capsule/pull/1). Separate display/settings languages, independent appearance controls, the third failure capsule, narrow-width fallback order, turn metrics, and sidebar interactions were designed independently; 7-category context estimates and attachment scanning were not adopted.
-- Quota popover overflow under browser/page translation extensions was reported with a proposed fix in [Krwaby123's PR #2](https://github.com/Lumidarin/agy-capsule/pull/2), resolved here via column alignment and no-translate attributes.
-- Reading host model options from the Antigravity model trigger's React fiber tree for one-step model/effort selection was inspired by [antigravity-Codex-Claude-effort-slider](https://github.com/LLYSH-HANNARI/antigravity-Codex-Claude-effort-slider), reimplemented here via the CDP injector with Antigravity 2.33 / new-chat support, hover effort submenus, effort inheritance, and model list customization.
-- The optional effort bar incorporates its slider visuals and animations with the author's permission. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-- The usage history's daily / weekly activity map and usage-by-model bars follow the idea of the usage window in [wycocoyu/agy-context-dashboard](https://github.com/wycocoyu/agy-context-dashboard) (MIT), reimplemented here on the local conversation databases instead of the local API and without a ledger of its own.
-
-## License
-
-The plugin code is licensed under [MIT](https://github.com/Lumidarin/agy-capsule/blob/main/LICENSE). The Gemini input pet animations by [@gkseek](https://github.com/Lumidarin/agy-capsule/issues/60#issuecomment-7975632091) and the Windows desktop pet animations are adapted from [ZipZipPipe’s Gemini character](https://www.bilibili.com/opus/1233069202138464289) and shared under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). See the [artwork credits and license](THIRD-PARTY-NOTICES.md#gemini-pets).
+代码采用 [MIT](../LICENSE) 许可。本精简版基于 [Lumidarin/agy-capsule](https://github.com/Lumidarin/agy-capsule)。
