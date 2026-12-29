@@ -7,6 +7,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   settingsLanguage: 'zh-CN',
   showQuotaCapsule: true,
   showQuotaSidebar: true,
+  quotaRefreshForegroundSec: 30,
+  quotaRefreshBackgroundSec: 60,
   showCountdownInFooter: true,
   showClaudeQuotaInFooter: true,
   footerGeminiStyle: 'fill',
@@ -61,6 +63,8 @@ const choices = {
 };
 
 const numericRanges = {
+  quotaRefreshForegroundSec: [10, 3600],
+  quotaRefreshBackgroundSec: [0, 3600],
   quotaCriticalPct: [1, 98],
   quotaWarnPct: [2, 99],
   weeklyDailyBurnCriticalPct: [0, 100],
@@ -89,6 +93,9 @@ export function normalizeSettings(raw = {}) {
     valid.footerGeminiStyle = raw.footerQuotaStyle;
   }
   const next = { ...DEFAULT_SETTINGS, ...valid };
+  if (next.quotaRefreshBackgroundSec > 0 && next.quotaRefreshBackgroundSec < 10) {
+    next.quotaRefreshBackgroundSec = 10;
+  }
   if (next.quotaWarnPct <= next.quotaCriticalPct) {
     if (next.quotaCriticalPct < 99) next.quotaWarnPct = next.quotaCriticalPct + 1;
     else next.quotaCriticalPct = next.quotaWarnPct - 1;

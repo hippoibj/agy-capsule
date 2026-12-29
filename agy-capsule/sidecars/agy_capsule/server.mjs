@@ -125,18 +125,26 @@ async function loadQuotaOnce() {
   }
 }
 
+const initialPrefs = settingsStore.read();
 const quotaScheduler = createQuotaScheduler({
   fetcher: loadQuotaOnce,
+  initialEnabled: false,
   initialActive: false,
+  foregroundIntervalMs: initialPrefs.quotaRefreshForegroundSec * 1000,
+  backgroundIntervalMs: initialPrefs.quotaRefreshBackgroundSec * 1000,
   onUpdate: () => { void deckInjector?.tick?.(); },
 });
 
-function syncQuotaActivity() {
+function syncQuotaActivity(prefs = settingsStore.read()) {
   if (!quotaManaged) return;
-  const prefs = settingsStore.read();
-  const active = (deckPageActive && prefs.showQuotaCapsule !== false)
+  const enabled = prefs.showQuotaCapsule !== false || prefs.showQuotaSidebar !== false;
+  const foreground = (deckPageActive && prefs.showQuotaCapsule !== false)
     || (isSidebarActive() && prefs.showQuotaSidebar !== false);
-  quotaScheduler.setActive(active);
+  quotaScheduler.updateIntervals({
+    foregroundIntervalMs: prefs.quotaRefreshForegroundSec * 1000,
+    backgroundIntervalMs: prefs.quotaRefreshBackgroundSec * 1000,
+  });
+  quotaScheduler.setMode({ enabled, foreground });
 }
 
 function buildQuotaPayload(prefs = settingsStore.read(), surface = 'deck') {
@@ -145,7 +153,11 @@ function buildQuotaPayload(prefs = settingsStore.read(), surface = 'deck') {
     : prefs.showQuotaCapsule !== false;
   if (!showQuota) return { prefs, ...NO_QUOTA };
   const state = quotaScheduler.getState();
-  const stale = state.paused || state.consecutiveErrors > 0 || (lastQuotaSuccessAt > 0 && Date.now() - lastQuotaSuccessAt >= 10 * 60_000);
+  const staleThresholdMs = Math.max(
+    10 * 60_000,
+    Math.max(prefs.quotaRefreshForegroundSec || 30, prefs.quotaRefreshBackgroundSec || 60) * 2_000,
+  );
+  const stale = state.paused || state.consecutiveErrors > 0 || (lastQuotaSuccessAt > 0 && Date.now() - lastQuotaSuccessAt >= staleThresholdMs);
   const geminiResets = resetFeedEnabled(prefs) ? (resetFeed.read() ?? null) : null;
   const dailyWeeklyBurn = dailyWeeklyTracker.snapshot();
   if (!cachedQuota) {
@@ -234,7 +246,7 @@ export async function startPanel(loadSdk = () => import('sidecar_sdk'), env = pr
   app.api('/api/settings', (data) => {
     const prev = settingsStore.read();
     const prefs = settingsStore.update(data);
-    syncQuotaActivity();
+    syncQuotaActivity(prefs);
     if (resetFeedEnabled(prefs) && (!prev.showGeminiResets || prev.geminiResetsIntervalMin !== prefs.geminiResetsIntervalMin)) {
       void resetFeed.refresh().then(updated => { if (updated) void deckInjector?.tick?.(); });
     }
@@ -250,6 +262,7 @@ export async function startPanel(loadSdk = () => import('sidecar_sdk'), env = pr
 
 if (isMain && (process.env.ANTIGRAVITY_LS_ADDRESS || process.env.ANTIGRAVITY_SIDECAR_WEB_PORT)) {
   quotaManaged = true;
+  syncQuotaActivity();
   const injector = deckInjector = startDeckInjector(() => buildQuotaPayload(settingsStore.read(), 'deck'), {
     productRoots,
     onStatus: state => cdpNotice.observe(state),

@@ -26,6 +26,10 @@ export function createPresentation() {
       scopeGeneral: 'Language & Startup',
       showQuotaCapsule: 'Footer quota capsule',
       showQuotaSidebar: 'Sidebar quota view',
+      quotaRefreshInterval: 'Refresh interval (sec)',
+      quotaRefreshIntervalTip: 'Foreground polls while focused (10–3600s); background polls while unfocused (0 = pause, or 10–3600s).',
+      quotaRefreshFgLabel: 'FG',
+      quotaRefreshBgLabel: 'BG',
       showCountdownInFooter: 'Reset countdown in footer',
       showCountdownInFooterTip: 'Show 5h and weekly reset countdowns next to the Gemini and Claude / GPT quota bars in the composer footer.',
       showClaudeQuotaInFooter: 'Show Claude / GPT when selected',
@@ -128,6 +132,10 @@ export function createPresentation() {
       scopeGeneral: '语言与启动提示',
       showQuotaCapsule: '底栏显示额度胶囊',
       showQuotaSidebar: '侧栏显示额度',
+      quotaRefreshInterval: '额度刷新间隔（秒）',
+      quotaRefreshIntervalTip: '窗口前台获焦时按前台间隔拉取（10–3600 秒）；后台失焦时按后台间隔拉取（0 = 暂停，或 10–3600 秒）。',
+      quotaRefreshFgLabel: '前台',
+      quotaRefreshBgLabel: '后台',
       showCountdownInFooter: '底栏显示重置倒计时',
       showCountdownInFooterTip: '在底栏 Gemini 与 Claude / GPT 额度旁直接显示 5 小时和每周刷新倒计时。',
       showClaudeQuotaInFooter: '选中 Claude / GPT 时底栏附加显示',
@@ -230,6 +238,10 @@ export function createPresentation() {
       scopeGeneral: '語言與啟動提示',
       showQuotaCapsule: '底欄顯示額度膠囊',
       showQuotaSidebar: '側欄顯示額度',
+      quotaRefreshInterval: '額度重新整理間隔（秒）',
+      quotaRefreshIntervalTip: '視窗前景聚焦時按前景間隔拉取（10–3600 秒）；背景失焦時按背景間隔拉取（0 = 暫停，或 10–3600 秒）。',
+      quotaRefreshFgLabel: '前景',
+      quotaRefreshBgLabel: '背景',
       showCountdownInFooter: '底欄顯示重設倒數',
       showCountdownInFooterTip: '在底欄 Gemini 與 Claude / GPT 額度旁直接顯示 5 小時與每週重設倒數。',
       showClaudeQuotaInFooter: '選取 Claude / GPT 時底欄附加顯示',
@@ -674,7 +686,7 @@ export function createPresentation() {
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   return {
-    version: 204,
+    version: 205,
     dictionaries, locale, systemLocale, apply, appearance, panelSurface, resolveFontStack,
     formatReset, escapeHtml, quotaTooltip, applyQuotaTooltips, quotaThresholds, quotaColors,
     hexToRgb, quotaTone, quotaBucketTone, toneColor, toneRgb, quotaColor, quotaRgb, makeRingSvg,
@@ -682,4 +694,4 @@ export function createPresentation() {
   };
 }
 
-export const getPresentationScript = () => `if (globalThis.__agyCapsulePresentation?.version !== 204) globalThis.__agyCapsulePresentation = (${createPresentation.toString()})();`;
+export const getPresentationScript = () => `if (globalThis.__agyCapsulePresentation?.version !== 205) globalThis.__agyCapsulePresentation = (${createPresentation.toString()})();`;

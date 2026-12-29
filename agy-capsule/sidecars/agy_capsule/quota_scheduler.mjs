@@ -1,6 +1,8 @@
-export const QUOTA_BASE_INTERVAL_MS = 60_000;
+export const QUOTA_FOREGROUND_INTERVAL_MS = 30_000;
+export const QUOTA_BACKGROUND_INTERVAL_MS = 60_000;
+export const QUOTA_BASE_INTERVAL_MS = 30_000;
 export const QUOTA_JITTER_MS = 15_000;
-export const QUOTA_MIN_INTERVAL_MS = 30_000;
+export const QUOTA_MIN_INTERVAL_MS = 10_000;
 export const QUOTA_FOCUS_COOLDOWN_MS = 30_000;
 export const QUOTA_DEBOUNCE_MS = 1_000;
 export const QUOTA_COMPLETION_DELAY_MIN_MS = 1_500;
@@ -30,9 +32,10 @@ export function classifyQuotaFailure(input = {}) {
 
 // Self-contained recursive-setTimeout quota scheduler shared by Node sidecar and IDE renderer.
 // Guarantees:
-// - Never uses setInterval; computes 60s +/- 15s (clamped >= 30s) per cycle.
-// - Cancels pending timers immediately when inactive (hidden/blurred); schedules nothing while inactive.
-// - Focus/visible return triggers 1 fetch if >= 30s since last success, otherwise resumes fallback timer.
+// - Never uses setInterval; computes per-cycle adaptive jitter (clamped >= minIntervalMs).
+// - Supports independent foreground (default 30s) and background (default 60s, or 0 to pause) intervals.
+// - Cancels pending timers immediately when disabled or when background interval is 0.
+// - Focus/visible return triggers 1 fetch if >= min(30s, foregroundInterval) since last success, otherwise tightens timer.
 // - Single in-flight lock; 1s debounce on rapid triggers; 1.5s-2.5s delay on completion hooks.
 // - 403/429 pauses automatic polling for 15m (manual refresh can recover); transient errors back off 2m -> 5m -> 10m.
 export function createQuotaScheduler(options = {}) {
@@ -41,9 +44,27 @@ export function createQuotaScheduler(options = {}) {
   const random = options.random || Math.random;
   const setTimer = options.setTimer || ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = options.clearTimer || (id => clearTimeout(id));
-  const minIntervalMs = Math.max(30_000, Number(options.minIntervalMs) || 30_000);
-  const baseIntervalMs = Math.max(minIntervalMs, Number(options.baseIntervalMs) || 60_000);
-  const jitterMs = Math.max(0, Math.min(baseIntervalMs - minIntervalMs, Number.isFinite(options.jitterMs) ? options.jitterMs : 15_000));
+  const minIntervalMs = Math.max(10_000, Number(options.minIntervalMs) || 10_000);
+  const normalizeFg = (val, fallback) => {
+    const num = Number(val);
+    return Number.isFinite(num) && num > 0 ? Math.max(minIntervalMs, Math.round(num)) : fallback;
+  };
+  const normalizeBg = (val, fallback) => {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return fallback;
+    if (num <= 0) return 0;
+    return Math.max(minIntervalMs, Math.round(num));
+  };
+  let foregroundIntervalMs = normalizeFg(
+    options.foregroundIntervalMs ?? options.baseIntervalMs,
+    Math.max(minIntervalMs, QUOTA_FOREGROUND_INTERVAL_MS),
+  );
+  let backgroundIntervalMs = normalizeBg(
+    options.backgroundIntervalMs,
+    Math.max(minIntervalMs, QUOTA_BACKGROUND_INTERVAL_MS),
+  );
+  const maxJitterMs = Math.max(0, Number.isFinite(options.jitterMs) ? options.jitterMs : 15_000);
+  const jitterRatio = Number.isFinite(options.jitterRatio) ? Math.max(0, Math.min(0.5, options.jitterRatio)) : 0.2;
   const focusCooldownMs = Math.max(0, Number.isFinite(options.focusCooldownMs) ? options.focusCooldownMs : 30_000);
   const debounceMs = Math.max(0, Number.isFinite(options.debounceMs) ? options.debounceMs : 1_000);
   const completionDelayMinMs = Math.max(0, Number.isFinite(options.completionDelayMinMs) ? options.completionDelayMinMs : 1_500);
@@ -55,6 +76,7 @@ export function createQuotaScheduler(options = {}) {
   const onUpdate = typeof options.onUpdate === 'function' ? options.onUpdate : null;
 
   let disposed = false;
+  let enabled = options.initialEnabled !== undefined ? Boolean(options.initialEnabled) : true;
   let active = Boolean(options.initialActive);
   let inFlight = null;
   let pollTimer = null;
@@ -66,10 +88,18 @@ export function createQuotaScheduler(options = {}) {
   let pausedUntil = 0;
   let pausedReason = null;
 
-  const sampleFallbackDelay = () => {
+  const currentIntervalMs = () => (active ? foregroundIntervalMs : backgroundIntervalMs);
+  const canPoll = () => enabled && currentIntervalMs() > 0;
+  const effectiveFocusCooldownMs = () => Math.min(focusCooldownMs, foregroundIntervalMs);
+  const jitterFor = (baseMs) => Math.max(
+    0,
+    Math.min(maxJitterMs, Math.round(baseMs * jitterRatio), Math.max(0, baseMs - minIntervalMs)),
+  );
+  const sampleDelayFor = (baseMs) => {
+    if (baseMs <= 0) return 0;
     const r = Math.min(1, Math.max(0, Number(random()) || 0));
-    const offset = (r * 2 - 1) * jitterMs;
-    return Math.max(minIntervalMs, Math.round(baseIntervalMs + offset));
+    const offset = (r * 2 - 1) * jitterFor(baseMs);
+    return Math.max(minIntervalMs, Math.round(baseMs + offset));
   };
 
   const sampleCompletionDelay = () => {
@@ -106,14 +136,14 @@ export function createQuotaScheduler(options = {}) {
 
   const scheduleFallback = (overrideDelayMs = null) => {
     clearPollTimer();
-    if (disposed || !active) return;
+    if (disposed || !canPoll()) return;
     if (isPaused()) {
       // During 403/429 pause, do not poll; re-check only after pause expires.
       const waitMs = Math.max(1_000, pausedUntil - now());
       nextDueAt = now() + waitMs;
       pollTimer = setTimer(() => {
         pollTimer = null;
-        if (disposed || !active) return;
+        if (disposed || !canPoll()) return;
         if (isPaused()) {
           scheduleFallback();
           return;
@@ -128,19 +158,19 @@ export function createQuotaScheduler(options = {}) {
     }
     const delayMs = Number.isFinite(overrideDelayMs) && overrideDelayMs >= 0
       ? Math.round(overrideDelayMs)
-      : sampleFallbackDelay();
+      : sampleDelayFor(currentIntervalMs());
     nextDueAt = now() + delayMs;
     pollTimer = setTimer(() => {
       pollTimer = null;
-      if (disposed || !active || isPaused()) return;
-      void executeFetch('fallback');
+      if (disposed || !canPoll() || isPaused()) return;
+      void executeFetch(active ? 'fallback' : 'background');
     }, delayMs);
     if (typeof pollTimer?.unref === 'function') pollTimer.unref();
   };
 
   const executeFetch = async (reason = 'manual', { force = false } = {}) => {
     if (disposed) return null;
-    if (!force && !active) return null;
+    if (!force && !canPoll()) return null;
     if (!force && isPaused()) return null;
     if (inFlight) return inFlight;
 
@@ -162,9 +192,13 @@ export function createQuotaScheduler(options = {}) {
         consecutiveErrors = 0;
         pausedUntil = 0;
         pausedReason = null;
-        const nextDelay = sampleFallbackDelay();
-        nextDueAt = ts + nextDelay;
-        if (active) scheduleFallback(nextDelay);
+        if (canPoll()) {
+          const nextDelay = sampleDelayFor(currentIntervalMs());
+          nextDueAt = ts + nextDelay;
+          scheduleFallback(nextDelay);
+        } else {
+          nextDueAt = 0;
+        }
         emitUpdate();
         return result;
       }
@@ -175,7 +209,7 @@ export function createQuotaScheduler(options = {}) {
         pausedReason = 'rate_limited';
         nextDueAt = pausedUntil;
         consecutiveErrors += 1;
-        if (active) scheduleFallback();
+        if (canPoll()) scheduleFallback();
         emitUpdate();
         return result;
       }
@@ -184,7 +218,7 @@ export function createQuotaScheduler(options = {}) {
       const stepIdx = Math.min(consecutiveErrors - 1, errorBackoffStepsMs.length - 1);
       const backoffMs = errorBackoffStepsMs[stepIdx];
       nextDueAt = ts + backoffMs;
-      if (active) scheduleFallback(backoffMs);
+      if (canPoll()) scheduleFallback(backoffMs);
       emitUpdate();
       return result;
     })();
@@ -197,15 +231,16 @@ export function createQuotaScheduler(options = {}) {
     }
   };
 
-  const setActive = (nextActive) => {
-    const flag = Boolean(nextActive);
-    if (disposed || flag === active) return;
-    active = flag;
-    if (!active) {
+  const setMode = ({ enabled: nextEnabled = enabled, foreground: nextForeground = active } = {}) => {
+    const en = Boolean(nextEnabled);
+    const fg = Boolean(nextForeground);
+    if (disposed || (en === enabled && fg === active)) return;
+    enabled = en;
+    active = fg;
+    if (!canPoll()) {
       clearAllTimers();
       return;
     }
-    // Became active (focused/visible).
     if (isPaused()) {
       scheduleFallback();
       return;
@@ -220,29 +255,70 @@ export function createQuotaScheduler(options = {}) {
       scheduleFallback(nextDueAt - ts);
       return;
     }
-    if (lastSuccessAt === 0 || ts - lastSuccessAt >= focusCooldownMs) {
-      void executeFetch('focus');
+    if (active) {
+      if (lastSuccessAt === 0 || ts - lastSuccessAt >= effectiveFocusCooldownMs()) {
+        void executeFetch('focus');
+        return;
+      }
+      const remaining = Math.max(1_000, lastSuccessAt + foregroundIntervalMs - ts);
+      scheduleFallback(Math.min(remaining, foregroundIntervalMs + jitterFor(foregroundIntervalMs)));
       return;
     }
-    const remaining = nextDueAt > ts ? nextDueAt - ts : sampleFallbackDelay();
-    scheduleFallback(Math.min(remaining, baseIntervalMs + jitterMs));
+    if (lastSuccessAt === 0) {
+      void executeFetch('init');
+      return;
+    }
+    const target = lastSuccessAt + sampleDelayFor(backgroundIntervalMs);
+    if (target <= ts) {
+      void executeFetch('background');
+      return;
+    }
+    scheduleFallback(Math.max(1_000, target - ts));
+  };
+
+  const setActive = (nextActive) => {
+    const flag = Boolean(nextActive);
+    setMode({ enabled: enabled || flag, foreground: flag });
+  };
+
+  const updateIntervals = ({ foregroundIntervalMs: nextFg, backgroundIntervalMs: nextBg } = {}) => {
+    const fg = nextFg !== undefined ? normalizeFg(nextFg, foregroundIntervalMs) : foregroundIntervalMs;
+    const bg = nextBg !== undefined ? normalizeBg(nextBg, backgroundIntervalMs) : backgroundIntervalMs;
+    if (fg === foregroundIntervalMs && bg === backgroundIntervalMs) return;
+    foregroundIntervalMs = fg;
+    backgroundIntervalMs = bg;
+    if (disposed || inFlight || isPaused() || consecutiveErrors > 0) return;
+    if (!canPoll()) {
+      clearAllTimers();
+      return;
+    }
+    if (lastSuccessAt === 0) {
+      void executeFetch('config');
+      return;
+    }
+    const remaining = lastSuccessAt + sampleDelayFor(currentIntervalMs()) - now();
+    if (remaining <= 0) {
+      void executeFetch('config');
+      return;
+    }
+    scheduleFallback(Math.max(1_000, remaining));
   };
 
   const scheduleDebounced = (delayMs, reason, { force = false } = {}) => {
     if (disposed) return;
-    if (!force && (!active || isPaused())) return;
+    if (!force && (!canPoll() || isPaused())) return;
     clearTriggerTimer();
     triggerTimer = setTimer(() => {
       triggerTimer = null;
       if (disposed) return;
-      if (!force && (!active || isPaused())) return;
+      if (!force && (!canPoll() || isPaused())) return;
       void executeFetch(reason, { force });
     }, Math.max(0, Math.round(delayMs)));
     if (typeof triggerTimer?.unref === 'function') triggerTimer.unref();
   };
 
   const notifyCompletion = () => {
-    if (disposed || !active || isPaused()) return;
+    if (disposed || !canPoll() || isPaused()) return;
     scheduleDebounced(sampleCompletionDelay(), 'completion');
   };
 
@@ -267,9 +343,12 @@ export function createQuotaScheduler(options = {}) {
   };
 
   const getState = () => ({
+    enabled,
     active,
     disposed,
     inFlight: Boolean(inFlight),
+    foregroundIntervalMs,
+    backgroundIntervalMs,
     lastSuccessAt,
     nextDueAt,
     consecutiveErrors,
@@ -281,16 +360,19 @@ export function createQuotaScheduler(options = {}) {
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    enabled = false;
     active = false;
     clearAllTimers();
   };
 
-  if (active) {
+  if (canPoll()) {
     void executeFetch('init');
   }
 
   return {
+    setMode,
     setActive,
+    updateIntervals,
     notifyCompletion,
     requestManualRefresh,
     refreshNow: (opts = {}) => executeFetch(opts.reason || 'direct', { force: Boolean(opts.force) }),

@@ -1009,9 +1009,23 @@ function installRuntime(owner, hash) {
   let manualQuotaRefreshSeq = 0;
   let latestData = null;
   let observerTimer = null;
+  let activityTimer = null;
   const mainHosts = new Map();
 
   const isPageActive = () => !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus());
+
+  const notifyActivityChange = () => {
+    if (disposed) return;
+    clearTimeout(activityTimer);
+    activityTimer = setTimeout(() => {
+      activityTimer = null;
+      if (disposed) return;
+      try { window.__agyCapsuleActivity?.(isPageActive() ? '1' : '0'); } catch {}
+    }, 80);
+  };
+  window.addEventListener('focus', notifyActivityChange);
+  window.addEventListener('blur', notifyActivityChange);
+  document.addEventListener('visibilitychange', notifyActivityChange);
 
   const triggerManualQuotaRefresh = () => {
     if (disposed) return;
@@ -1103,7 +1117,11 @@ function installRuntime(owner, hash) {
       if (disposed) return;
       disposed = true;
       clearTimeout(observerTimer);
+      clearTimeout(activityTimer);
       clearInterval(countdownTimer);
+      window.removeEventListener('focus', notifyActivityChange);
+      window.removeEventListener('blur', notifyActivityChange);
+      document.removeEventListener('visibilitychange', notifyActivityChange);
       observer?.disconnect();
       if (window.__agyCapsuleQuotaManualRefresh === triggerManualQuotaRefresh) {
         delete window.__agyCapsuleQuotaManualRefresh;
@@ -1265,6 +1283,8 @@ export function startDeckInjector(inspect, options = {}) {
           entry.context = null;
         } else if (message.method === 'Runtime.bindingCalled' && message.params?.name === '__agyCapsuleRefresh') {
           try { options.onManualQuotaRefresh?.(); } catch {}
+        } else if (message.method === 'Runtime.bindingCalled' && message.params?.name === '__agyCapsuleActivity') {
+          void tick();
         }
         const callback = entry.pending.get(message.id);
         if (callback) { entry.pending.delete(message.id); callback(message); }
@@ -1279,6 +1299,7 @@ export function startDeckInjector(inspect, options = {}) {
       throw new Error('could not identify composer document');
     }
     await command(entry, 'Runtime.addBinding', { name: '__agyCapsuleRefresh' });
+    await command(entry, 'Runtime.addBinding', { name: '__agyCapsuleActivity' });
     return entry;
   };
 

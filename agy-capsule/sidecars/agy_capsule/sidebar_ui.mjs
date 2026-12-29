@@ -2,7 +2,7 @@ import { DEFAULT_SETTINGS } from './settings.mjs';
 import { getPresentationScript } from './ui.mjs';
 import { resetHeader } from './gemini_resets.mjs';
 
-export const PANEL_VERSION = 204;
+export const PANEL_VERSION = 205;
 
 export function createSidebarHtml() {
   const presentationBootstrap = getPresentationScript();
@@ -172,6 +172,7 @@ export function createSidebarHtml() {
   }
   .threshold-group { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); }
   .threshold-group input[type="number"] { width: 52px; }
+  #input-refresh-fg, #input-refresh-bg { width: 58px; }
   .color-pickers { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   .color-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); cursor: pointer; }
   .color-chip input[type="color"] {
@@ -299,6 +300,13 @@ export function createSidebarHtml() {
     <div class="card">
       <label class="row"><span class="row-label" data-i18n="showQuotaCapsule"></span><input type="checkbox" data-check="showQuotaCapsule" /></label>
       <label class="row"><span class="row-label" data-i18n="showQuotaSidebar"></span><input type="checkbox" data-check="showQuotaSidebar" /></label>
+      <div class="row">
+        <div><div class="row-label" data-i18n="quotaRefreshInterval"></div><div class="row-tip" data-i18n="quotaRefreshIntervalTip"></div></div>
+        <div class="threshold-group">
+          <span data-i18n="quotaRefreshFgLabel"></span><input type="number" id="input-refresh-fg" min="10" max="3600" step="5" />s
+          <span data-i18n="quotaRefreshBgLabel"></span><input type="number" id="input-refresh-bg" min="0" max="3600" step="5" />s
+        </div>
+      </div>
       <div class="divider"></div>
       <div class="row">
         <span class="row-label" data-i18n="footerGeminiStyle"></span>
@@ -501,6 +509,14 @@ export function createSidebarHtml() {
     if (intervalInput && document.activeElement !== intervalInput) {
       intervalInput.value = String(prefs.geminiResetsIntervalMin ?? 15);
     }
+    const refreshFgInput = document.getElementById('input-refresh-fg');
+    if (refreshFgInput && document.activeElement !== refreshFgInput) {
+      refreshFgInput.value = String(prefs.quotaRefreshForegroundSec ?? 30);
+    }
+    const refreshBgInput = document.getElementById('input-refresh-bg');
+    if (refreshBgInput && document.activeElement !== refreshBgInput) {
+      refreshBgInput.value = String(prefs.quotaRefreshBackgroundSec ?? 60);
+    }
     const critInput = document.getElementById('input-quota-crit');
     if (critInput && document.activeElement !== critInput) {
       critInput.value = String(prefs.quotaCriticalPct ?? 20);
@@ -676,6 +692,25 @@ export function createSidebarHtml() {
   };
   intervalInput.addEventListener('change', commitInterval);
   intervalInput.addEventListener('keydown', e => { if (e.key === 'Enter') commitInterval(); });
+
+  const refreshFgInput = document.getElementById('input-refresh-fg');
+  const refreshBgInput = document.getElementById('input-refresh-bg');
+  const commitRefreshFg = () => {
+    const raw = parseInt(refreshFgInput.value, 10);
+    const val = Number.isInteger(raw) ? Math.max(10, Math.min(3600, raw)) : 30;
+    refreshFgInput.value = String(val);
+    void savePatch({ quotaRefreshForegroundSec: val });
+  };
+  const commitRefreshBg = () => {
+    const raw = parseInt(refreshBgInput.value, 10);
+    const val = !Number.isInteger(raw) ? 60 : raw <= 0 ? 0 : Math.max(10, Math.min(3600, raw));
+    refreshBgInput.value = String(val);
+    void savePatch({ quotaRefreshBackgroundSec: val });
+  };
+  refreshFgInput.addEventListener('change', commitRefreshFg);
+  refreshFgInput.addEventListener('keydown', e => { if (e.key === 'Enter') commitRefreshFg(); });
+  refreshBgInput.addEventListener('change', commitRefreshBg);
+  refreshBgInput.addEventListener('keydown', e => { if (e.key === 'Enter') commitRefreshBg(); });
 
   const critInput = document.getElementById('input-quota-crit');
   const warnInput = document.getElementById('input-quota-warn');
