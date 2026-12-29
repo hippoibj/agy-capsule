@@ -7,8 +7,9 @@ import { createHash } from 'node:crypto';
 import { loopbackFetch } from './loopback_fetch.mjs';
 import { resetHeader } from './gemini_resets.mjs';
 import { createPresentation, getPresentationScript } from './ui.mjs';
+import { createUsagePresentation } from './usage_ui.mjs';
 
-const { dictionaries, systemLocale, escapeHtml, appearance, quotaView, quotaStaleNote, makeRingSvg } = createPresentation();
+const { dictionaries, systemLocale, detailLocale, escapeHtml, appearance, quotaView, quotaStaleNote, makeRingSvg } = createPresentation();
 
 const INTERVAL_MS = 5000;
 const INSTANCE_TS = Date.now();
@@ -41,6 +42,385 @@ function findMainFooters() {
     : items.findIndex(item => item.hasView);
   if (primaryIdx < 0) primaryIdx = 0;
   return items.map((item, idx) => ({ ...item, primary: idx === primaryIdx }));
+}
+
+export function composerConversationId(value) {
+  return typeof value === 'string' && /^(?:rc~[^~/?#\s]+~)?[0-9a-f-]{36}$/i.test(value) ? value : '';
+}
+
+export function conversationIdOf(el) {
+  return composerConversationId(el?.getAttribute?.('data-cascade-id'));
+}
+
+export function conversationIdFromPath(path) {
+  return composerConversationId(String(path || '').match(/\/c\/([^/]+)(?:\/|$)/i)?.[1]);
+}
+
+export function readConversationState(footer, conversationId) {
+  if (!footer || !conversationId) return null;
+  const key = Object.keys(footer).find(k => k.startsWith('__reactFiber$'));
+  for (let fiber = key && footer[key], depth = 0; fiber && depth < 100; fiber = fiber.return, depth++) {
+    const contexts = [fiber.memoizedProps?.value];
+    for (let dep = fiber.dependencies?.firstContext; dep; dep = dep.next) contexts.push(dep.memoizedValue);
+    for (const value of contexts) {
+      const state = value?.getAgentStates?.()?.get?.(conversationId)?.provider?.getState?.();
+      if (state?.conversationId === conversationId) return state;
+    }
+  }
+  return null;
+}
+
+export function readConversationContext(footer, view = null, primary = false) {
+  const conversationId = conversationIdOf(view) || (primary ? conversationIdFromPath(globalThis.location?.pathname) : '');
+  if (!conversationId) return null;
+  const state = readConversationState(footer, conversationId);
+  if (!state) return null;
+  const usage = state?.contextWindowUsage;
+  if (usage) {
+    const rawUsed = usage.estimatedTokensUsed ?? usage.usedTokens ?? usage.tokensUsed;
+    const rawLimit = usage.maxContextTokens ?? usage.maxTokens;
+    const used = rawUsed === null || rawUsed === undefined || rawUsed === '' ? NaN : Number(rawUsed);
+    const limit = rawLimit === null || rawLimit === undefined || rawLimit === '' ? NaN : Number(rawLimit);
+    if (Number.isFinite(used) && used >= 0 && Number.isFinite(limit) && limit > 0) {
+      return { used: Math.round(used), limit: Math.round(limit) };
+    }
+  }
+  const slice = state?.trajectorySlice;
+  const steps = Array.isArray(slice?.stepsInSlice) ? slice.stepsInSlice : [];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const meta = steps[i]?.metadata;
+    const u = meta?.modelUsage;
+    if (!u) continue;
+    const stepUsed = (Number(u.inputTokens) || 0) + (Number(u.cacheReadTokens) || 0);
+    const stepLimit = Number(meta?.modelInfo?.maxTokens || usage?.maxContextTokens || usage?.maxTokens || 0);
+    if (Number.isFinite(stepUsed) && stepUsed >= 0 && Number.isFinite(stepLimit) && stepLimit > 0) {
+      return { used: Math.round(stepUsed), limit: Math.round(stepLimit) };
+    }
+  }
+  const generators = Array.isArray(slice?.generatorMetadatasInSlice) ? slice.generatorMetadatasInSlice : [];
+  for (let i = generators.length - 1; i >= 0; i--) {
+    const rec = generators[i];
+    if (rec?.metadata?.case !== 'chatModel') continue;
+    const val = rec.metadata.value;
+    const u = val?.usage;
+    if (!u) continue;
+    const genUsed = (Number(u.inputTokens) || 0) + (Number(u.cacheReadTokens) || 0);
+    const genLimit = Number(val?.modelInfo?.maxTokens || usage?.maxContextTokens || usage?.maxTokens || 0);
+    if (Number.isFinite(genUsed) && genUsed >= 0 && Number.isFinite(genLimit) && genLimit > 0) {
+      return { used: Math.round(genUsed), limit: Math.round(genLimit) };
+    }
+  }
+  return null;
+}
+
+export function formatCompactTokens(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num) || num <= 0) return '0';
+  if (num >= 1_000_000) {
+    const v = num / 1_000_000;
+    return (Number.isInteger(v) ? String(v) : v.toFixed(1).replace(/\.0$/, '')) + 'M';
+  }
+  if (num >= 1_000) {
+    const v = num / 1_000;
+    return (v >= 100 || Number.isInteger(v) ? String(Math.round(v)) : v.toFixed(1).replace(/\.0$/, '')) + 'K';
+  }
+  return String(Math.round(num));
+}
+
+export function findContextMountTarget(footerLeft) {
+  const footer = footerLeft?.parentElement;
+  if (!footer) return { container: footerLeft, placement: 'left', anchor: null };
+  const isHorizontalFlex = el => {
+    if (!el) return false;
+    const st = getComputedStyle(el);
+    return typeof st.display === 'string' && st.display.includes('flex') && !String(st.flexDirection || '').startsWith('column');
+  };
+  const isVisible = el => {
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const findOfficialRingTarget = root => {
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
+    const isInsideRoot = el => Boolean(el && el !== root && (!root.contains || root.contains(el)));
+    const normalizeAnchor = el => {
+      let anchor = el?.closest?.('button, [role="button"]') || el?.parentElement;
+      if (!isInsideRoot(anchor)) return null;
+      let parent = anchor.parentElement;
+      while (parent && parent !== root && (parent.children?.length === 1) && isHorizontalFlex(parent.parentElement)) {
+        anchor = parent;
+        parent = anchor.parentElement;
+      }
+      return anchor;
+    };
+    const isRingSvg = svg => {
+      if (!svg || svg.closest?.('[data-agy-capsule-ctx]')) return false;
+      const circles = Array.from(svg.querySelectorAll?.('circle') || []);
+      if (circles.length >= 2) return true;
+      return circles.some(c => Boolean(c.getAttribute?.('stroke-dasharray') || c.style?.strokeDasharray));
+    };
+    let fallbackAnchor = null;
+    for (const svg of root.querySelectorAll('svg')) {
+      if (!isRingSvg(svg)) continue;
+      const btn = svg.closest?.('button, [role="button"]');
+      if (isInsideRoot(btn)) return { container: btn, placement: 'inside-btn', anchor: btn };
+      if (!fallbackAnchor) fallbackAnchor = normalizeAnchor(svg);
+    }
+    const hintRe = /(?:context|usage|quota|用量|上下文)/i;
+    for (const btn of root.querySelectorAll('button, [role="button"]')) {
+      if (btn.closest?.('[data-agy-capsule-ctx]')) continue;
+      const label = [
+        btn.getAttribute?.('aria-label'),
+        btn.getAttribute?.('title'),
+        btn.getAttribute?.('data-testid'),
+      ].filter(Boolean).join(' ');
+      if (hintRe.test(label) && isInsideRoot(btn)) {
+        return { container: btn, placement: 'inside-btn', anchor: btn };
+      }
+    }
+    if (fallbackAnchor && isHorizontalFlex(fallbackAnchor.parentElement)) {
+      return { container: fallbackAnchor.parentElement, placement: 'after-anchor', anchor: fallbackAnchor };
+    }
+    return null;
+  };
+
+  const candidates = Array.from(footer.children || [])
+    .filter(el => el !== footerLeft && !el.hasAttribute?.('data-agy-capsule-ctx') && isVisible(el))
+    .map(el => ({ el, right: el.getBoundingClientRect().right }))
+    .sort((a, b) => b.right - a.right);
+  const rightmost = candidates[0]?.el;
+  if (rightmost) {
+    const ringTarget = findOfficialRingTarget(rightmost);
+    if (ringTarget) return ringTarget;
+    if (isHorizontalFlex(rightmost)) {
+      return { container: rightmost, placement: 'right-start', anchor: null };
+    }
+  }
+  if (isHorizontalFlex(footer)) {
+    return { container: footer, placement: 'right', anchor: null };
+  }
+  return { container: footerLeft, placement: 'left', anchor: null };
+}
+
+export function mountContextBadge(footerLeft, view, primary, d, existingHost = null) {
+  const clearMerged = node => {
+    if (node?._mergedBtn) {
+      node._mergedBtn.classList?.remove('dk-native-ctx-merged');
+      node._mergedBtn = null;
+    }
+  };
+  const prefs = d?.prefs || {};
+  if (prefs.showContextInFooter === false) {
+    if (existingHost) {
+      clearMerged(existingHost);
+      existingHost.remove();
+    }
+    return null;
+  }
+  const ctx = readConversationContext(footerLeft, view, primary);
+  if (!ctx) {
+    if (existingHost) {
+      clearMerged(existingHost);
+      existingHost.hidden = true;
+    }
+    return existingHost;
+  }
+  const presentation = globalThis.__agyCapsulePresentation;
+  const { container, placement, anchor } = findContextMountTarget(footerLeft);
+  if (!container) return existingHost;
+
+  let ctxHost = existingHost;
+  if (ctxHost && ctxHost.dataset.instanceTs !== String(d.instanceTs)) {
+    clearMerged(ctxHost);
+    ctxHost.remove();
+    ctxHost = null;
+  }
+  let shadow;
+  if (!ctxHost) {
+    ctxHost = document.createElement('div');
+    ctxHost.dataset.agyCapsuleCtx = 'true';
+    ctxHost.dataset.instanceTs = String(d.instanceTs);
+    shadow = ctxHost.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `
+      <style>
+        :host {
+          display: inline-flex;
+          align-items: center;
+          flex-shrink: 0;
+        }
+        :host([hidden]) {
+          display: none !important;
+        }
+        .dk-ctx-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          height: 22px;
+          padding: 0 4px;
+          border-radius: 5px;
+          flex-shrink: 0;
+          font-family: var(--agy-font-family, system-ui, -apple-system, sans-serif);
+          font-size: var(--agy-footer-font-size, 11.5px);
+          font-weight: var(--agy-footer-font-weight, 500);
+          font-variant-numeric: tabular-nums;
+          line-height: 1;
+          user-select: none;
+          white-space: nowrap;
+          color: var(--foreground, inherit);
+        }
+        .dk-ctx-badge[data-theme="dark"] {
+          --ctx-ring-color: #a1a1aa;
+          --ctx-track-color: rgba(255, 255, 255, 0.16);
+        }
+        .dk-ctx-badge[data-theme="light"] {
+          --ctx-ring-color: #52525b;
+          --ctx-track-color: rgba(0, 0, 0, 0.14);
+        }
+        .dk-ctx-badge[data-critical="true"] {
+          color: var(--ctx-critical-color, #e51919);
+        }
+        .dk-ctx-badge[data-critical="true"] .dk-ctx-pct {
+          font-weight: 600;
+        }
+        .dk-ctx-badge[data-ring="false"] {
+          gap: 0;
+          padding: 0 2px;
+        }
+        .dk-ctx-badge[data-inside="true"] {
+          height: auto;
+          padding: 0;
+          gap: 0;
+          color: inherit;
+          cursor: inherit;
+        }
+        .dk-ctx-badge[data-inside="true"][data-critical="true"] {
+          color: var(--ctx-critical-color, #e51919);
+        }
+        .dk-ctx-ring {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        .dk-ctx-ring[hidden] {
+          display: none !important;
+        }
+      </style>
+      <span class="dk-ctx-badge" data-el="badge">
+        <span class="dk-ctx-ring" data-el="ring"></span>
+        <span class="dk-ctx-pct notranslate" translate="no" data-el="pct">0%</span>
+      </span>
+    `;
+  } else {
+    shadow = ctxHost.shadowRoot;
+  }
+
+  if (placement === 'inside-btn') {
+    if (ctxHost._mergedBtn && ctxHost._mergedBtn !== container) {
+      ctxHost._mergedBtn.classList?.remove('dk-native-ctx-merged');
+    }
+    container.classList?.add('dk-native-ctx-merged');
+    ctxHost._mergedBtn = container;
+    if (ctxHost.parentElement !== container || container.lastElementChild !== ctxHost) {
+      container.appendChild(ctxHost);
+    }
+    if (ctxHost.style.marginLeft !== '0px') ctxHost.style.marginLeft = '0px';
+    if (ctxHost.style.marginRight !== '0px') ctxHost.style.marginRight = '0px';
+  } else {
+    clearMerged(ctxHost);
+    if (placement === 'after-anchor' && anchor) {
+      if (ctxHost.parentElement !== container || anchor.nextElementSibling !== ctxHost) {
+        container.insertBefore(ctxHost, anchor.nextSibling);
+      }
+      if (ctxHost.style.marginLeft !== '0px') ctxHost.style.marginLeft = '0px';
+      if (ctxHost.style.marginRight !== '4px') ctxHost.style.marginRight = '4px';
+    } else if (placement === 'right-start') {
+      if (ctxHost.parentElement !== container || container.firstElementChild !== ctxHost) {
+        container.prepend(ctxHost);
+      }
+      if (ctxHost.style.marginLeft !== '0px') ctxHost.style.marginLeft = '0px';
+      if (ctxHost.style.marginRight !== '6px') ctxHost.style.marginRight = '6px';
+    } else if (placement === 'right') {
+      if (ctxHost.parentElement !== container || container.lastElementChild !== ctxHost) {
+        container.appendChild(ctxHost);
+      }
+      if (ctxHost.style.marginLeft !== '4px') ctxHost.style.marginLeft = '4px';
+      if (ctxHost.style.marginRight !== '0px') ctxHost.style.marginRight = '0px';
+    } else {
+      if (ctxHost.parentElement !== container || container.firstElementChild !== ctxHost) {
+        container.prepend(ctxHost);
+      }
+      if (ctxHost.style.marginLeft !== '0px') ctxHost.style.marginLeft = '0px';
+      if (ctxHost.style.marginRight !== '4px') ctxHost.style.marginRight = '4px';
+    }
+  }
+  if (ctxHost.hidden) ctxHost.hidden = false;
+
+  const badge = shadow?.querySelector('[data-el="badge"]');
+  if (!badge) return ctxHost;
+
+  const lang = presentation.detailLocale(prefs);
+  const dict = presentation.dictionaries[lang] || presentation.dictionaries['zh-CN'];
+  const surface = presentation.panelSurface(prefs, badge);
+  const criticalColor = presentation.quotaColors(prefs).critical || '#e51919';
+  const rawPct = Math.round((ctx.used / ctx.limit) * 100);
+  const pct = Math.max(0, Math.min(999, rawPct));
+  const frac = Math.max(0, Math.min(1, ctx.used / ctx.limit));
+  const critical = pct > 70;
+  const fs = prefs.footerFontSize && prefs.footerFontSize !== 'auto' ? prefs.footerFontSize + 'px' : '';
+  const fw = prefs.footerFontWeight && prefs.footerFontWeight !== 'auto' ? String(prefs.footerFontWeight) : '';
+  const fontStack = presentation.resolveFontStack(prefs);
+  const sig = [ctx.used, ctx.limit, pct, critical ? 1 : 0, placement, surface.dark ? 'dark' : 'light', criticalColor, fs, fw, fontStack, lang].join('|');
+  if (ctxHost._lastCtxSig === sig) return ctxHost;
+  ctxHost._lastCtxSig = sig;
+
+  const showRing = placement !== 'inside-btn' && placement !== 'after-anchor';
+  badge.dataset.theme = surface.dark ? 'dark' : 'light';
+  badge.dataset.critical = critical ? 'true' : 'false';
+  badge.dataset.inside = placement === 'inside-btn' ? 'true' : 'false';
+  badge.dataset.ring = showRing ? 'true' : 'false';
+  badge.style.setProperty('--ctx-critical-color', criticalColor);
+  badge.style.setProperty('--agy-font-family', fontStack);
+  if (fs) badge.style.setProperty('--agy-footer-font-size', fs);
+  else badge.style.removeProperty('--agy-footer-font-size');
+  if (fw) badge.style.setProperty('--agy-footer-font-weight', fw);
+  else badge.style.removeProperty('--agy-footer-font-weight');
+
+  const pctEl = badge.querySelector('[data-el="pct"]');
+  const pctText = pct + '%';
+  if (pctEl && pctEl.textContent !== pctText) pctEl.textContent = pctText;
+
+  const ringEl = badge.querySelector('[data-el="ring"]');
+  if (ringEl) {
+    ringEl.hidden = !showRing;
+    if (showRing) {
+      const r = 6.5;
+      const c = 2 * Math.PI * r;
+      const visualFrac = ctx.used > 0 ? Math.max(0.03, frac) : 0;
+      const offset = c * (1 - visualFrac);
+      const stroke = critical ? criticalColor : 'var(--ctx-ring-color, #52525b)';
+      ringEl.innerHTML =
+        '<svg width="14" height="14" viewBox="0 0 18 18" style="transform: rotate(-90deg); flex-shrink: 0;" aria-hidden="true">' +
+        '<circle cx="9" cy="9" r="' + r + '" fill="none" stroke="var(--ctx-track-color, rgba(142,142,147,0.28))" stroke-width="2.2"/>' +
+        '<circle cx="9" cy="9" r="' + r + '" fill="none" stroke="' + stroke + '" stroke-width="2.2" stroke-linecap="round" ' +
+        'stroke-dasharray="' + c.toFixed(2) + '" stroke-dashoffset="' + offset.toFixed(2) + '"/>' +
+        '</svg>';
+    } else if (ringEl.innerHTML !== '') {
+      ringEl.innerHTML = '';
+    }
+  }
+
+  const tipTpl = dict.contextUsedTip || 'Context used {pct}% ({used} / {limit} tokens)';
+  let tip = tipTpl
+    .replace('{pct}', String(pct))
+    .replace('{used}', presentation.formatTokens(ctx.used, lang))
+    .replace('{limit}', presentation.formatTokens(ctx.limit, lang));
+  if (critical && dict.contextHighWarn) tip += ' · ' + dict.contextHighWarn;
+  badge.title = tip;
+  badge.setAttribute('aria-label', tip);
+
+  return ctxHost;
 }
 
 // 解析底栏左右两组额度池：
@@ -101,9 +481,9 @@ export function resolveFooterPools(groups = [], modelText = '', prefs = {}) {
 }
 
 export function toView(d) {
-  const lang = systemLocale(d.prefs);
-  const dict = dictionaries[lang] || dictionaries['zh-CN'];
-  const quotaGroups = quotaView(d.quotaGroups, d.prefs, dict, Date.now(), d.dailyWeeklyBurn || {});
+  const detailLang = detailLocale(d.prefs);
+  const detailDict = dictionaries[detailLang] || dictionaries['zh-CN'];
+  const quotaGroups = quotaView(d.quotaGroups, d.prefs, detailDict, Date.now(), d.dailyWeeklyBurn || {}, detailLang);
   const quotaSummaryGroups = quotaGroups.map(({ title, rawName, modelsInGroup, poolKind, q5h, qWk, frac5h, fracWk, reset5h, resetWk, tone5h, toneWk, dailyBurnWk, dailyBurnCriticalWk }) => ({
     title, rawName, modelsInGroup, poolKind, q5h, qWk, frac5h, fracWk, reset5h, resetWk, tone5h, toneWk, dailyBurnWk, dailyBurnCriticalWk,
   }));
@@ -118,7 +498,7 @@ export function toView(d) {
   quotaHtml += '<button type="button" class="dk-pop-refresh" data-action="refresh" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>';
   quotaHtml += '</div>';
   if (d.prefs?.showGeminiResets && quotaGroups.length) {
-    quotaHtml += resetHeader(d.geminiResets, lang, escapeHtml, Date.now(), d.prefs.showGeminiResetsSource !== false);
+    quotaHtml += resetHeader(d.geminiResets, detailLang, escapeHtml, Date.now(), d.prefs.showGeminiResetsSource !== false);
   }
   for (const g of quotaGroups) {
     quotaHtml += '<div class="dk-q-group" data-pool="' + escapeHtml(g.rawName) + '">';
@@ -149,6 +529,8 @@ export function toView(d) {
     staleNote,
     isStale,
     quotaHtml,
+    usageData: d.usageData ?? null,
+    dailyWeeklyHistory: d.dailyWeeklyHistory || {},
     instanceTs: INSTANCE_TS,
   };
 }
@@ -438,14 +820,33 @@ export function pageMount(d, options = null) {
     popRoot.innerHTML = `
       <style>
         #deck-pop-root {
+          --pop-fg: #18181b;
           --pop-muted: #6b7280;
+          --pop-line: rgba(15, 23, 42, 0.14);
+          --pop-card: #f4f4f5;
+          --pop-subtle: rgba(15, 23, 42, 0.06);
+          --pop-cell-empty: rgba(15, 23, 42, 0.08);
+          --foreground: var(--pop-fg);
+          --muted-foreground: var(--pop-muted);
+          --border: var(--pop-line);
+          --card: var(--pop-card);
           font-family: var(--agy-font-family, system-ui, -apple-system, sans-serif);
-          color: var(--agy-panel-fg, #18181b);
+          color: var(--agy-panel-fg, var(--pop-fg));
           user-select: none;
         }
         #deck-pop-root[data-theme="dark"] {
+          --pop-fg: #eceef2;
           --pop-muted: #9ca3af;
+          --pop-line: rgba(255, 255, 255, 0.14);
+          --pop-card: #222225;
+          --pop-subtle: rgba(255, 255, 255, 0.07);
+          --pop-cell-empty: rgba(255, 255, 255, 0.10);
+          --foreground: var(--pop-fg);
+          --muted-foreground: var(--pop-muted);
+          --border: var(--pop-line);
+          --card: var(--pop-card);
         }
+        #deck-pop-root [hidden] { display: none !important; }
         #deck-pop-root .dk-pop {
           display: none;
           position: fixed;
@@ -453,22 +854,175 @@ export function pageMount(d, options = null) {
           bottom: 48px;
           pointer-events: auto;
           box-sizing: border-box;
-          min-width: 236px;
+          min-width: 244px;
           max-width: min(340px, calc(100vw - 16px));
           max-height: calc(100vh - 20px);
+          overflow-x: auto;
           overflow-y: auto;
           border-radius: 10px;
           border: 1px solid var(--agy-panel-border, rgba(142, 142, 147, 0.26));
           background: var(--agy-panel-bg, #ffffff);
           -webkit-backdrop-filter: var(--agy-panel-blur, none);
           backdrop-filter: var(--agy-panel-blur, none);
-          color: var(--agy-panel-fg, #18181b);
+          color: var(--agy-panel-fg, var(--pop-fg));
           box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
           padding: var(--agy-pad-y, 8px) var(--agy-pad-x, 10px);
           font-size: 12px;
           line-height: 1.4;
           cursor: default;
         }
+        #deck-pop-root .dk-pop[data-cols="2"] {
+          width: min(600px, calc(100vw - 16px));
+          max-width: calc(100vw - 16px);
+        }
+        #deck-pop-root .dk-pop[data-cols="3"] {
+          width: min(936px, calc(100vw - 16px));
+          max-width: calc(100vw - 16px);
+        }
+        #deck-pop-root .dk-pop-cols {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr);
+          align-items: stretch;
+          gap: 14px;
+        }
+        #deck-pop-root .dk-pop[data-cols="2"] .dk-pop-cols {
+          grid-template-columns: minmax(215px, 236px) minmax(280px, 1fr);
+        }
+        #deck-pop-root .dk-pop[data-cols="3"] .dk-pop-cols {
+          grid-template-columns: minmax(215px, 236px) minmax(290px, 1fr) minmax(290px, 1fr);
+        }
+        #deck-pop-root .dk-pop-col {
+          min-width: 0;
+        }
+        #deck-pop-root .dk-pop-col-usage:not([hidden]) {
+          border-left: 1px solid var(--pop-line);
+          padding-left: 14px;
+        }
+        #deck-pop-root .usage-block {
+          display: flex;
+          flex-direction: column;
+          gap: var(--agy-section-gap, 6px);
+          min-width: 0;
+          height: 100%;
+          container-type: inline-size;
+          container-name: usage;
+          font-variant-numeric: tabular-nums;
+          font-size: 12px;
+        }
+        #deck-pop-root .usage-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        #deck-pop-root .usage-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--foreground); }
+        #deck-pop-root .usage-seg { display: inline-flex; flex-shrink: 0; gap: 2px; padding: 2px; border-radius: 6px; background: var(--pop-subtle); border: 1px solid var(--pop-line); }
+        #deck-pop-root .usage-seg button { padding: 1px 7px; border: 0; border-radius: 4px; background: transparent; color: var(--muted-foreground); font: inherit; font-size: 11px; cursor: pointer; }
+        #deck-pop-root .usage-seg button:hover, #deck-pop-root .usage-seg button[aria-pressed="true"] { color: var(--foreground); }
+        #deck-pop-root .usage-seg button[aria-pressed="true"] { background: color-mix(in srgb, var(--foreground) 14%, var(--card)); }
+        #deck-pop-root .usage-note, #deck-pop-root .usage-foot, #deck-pop-root .usage-total > span { font-size: 11px; color: var(--muted-foreground); }
+        #deck-pop-root .usage-totals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+        #deck-pop-root .usage-total { display: flex; flex-direction: column; min-width: 0; border-radius: 4px; padding: 1px 2px; }
+        #deck-pop-root .usage-total > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #deck-pop-root .usage-total > b { overflow: hidden; text-overflow: ellipsis; font-weight: 600; white-space: nowrap; color: var(--foreground); font-size: 12.5px; }
+        #deck-pop-root .usage-heat { --usage-cell: 14px; display: flex; justify-content: space-between; gap: 3px; width: 100%; max-width: 100%; margin: auto 0; padding: 16px 2px 2px 2px; overflow: hidden; }
+        #deck-pop-root .usage-heat-col { position: relative; flex: none; display: flex; flex-direction: column; gap: 3px; }
+        #deck-pop-root .usage-heat-month { position: absolute; left: 0; top: -15px; font-size: 10px; line-height: 12px; white-space: nowrap; color: var(--muted-foreground); }
+        #deck-pop-root .usage-heat-col:nth-last-child(-n+2) .usage-heat-month { left: auto; right: 0; }
+        #deck-pop-root .usage-cell { display: block; flex: none; width: var(--usage-cell, 14px); height: var(--usage-cell, 14px); border-radius: 3px; background: var(--pop-cell-empty); }
+        #deck-pop-root .usage-cell[data-month-start="true"] { border-radius: 50%; }
+        #deck-pop-root .usage-heat[data-scale="week"] .usage-cell { height: calc(7 * var(--usage-cell) + 18px); }
+        #deck-pop-root .usage-cell[data-level="1"] { background: color-mix(in srgb, #388bfd 32%, transparent); }
+        #deck-pop-root .usage-cell[data-level="2"] { background: color-mix(in srgb, #388bfd 54%, transparent); }
+        #deck-pop-root .usage-cell[data-level="3"] { background: color-mix(in srgb, #388bfd 76%, transparent); }
+        #deck-pop-root .usage-cell[data-level="4"] { background: #388bfd; }
+        #deck-pop-root .usage-cell[data-future] { visibility: hidden; }
+        @container usage (width < 580px) { #deck-pop-root .usage-heat-col:nth-last-child(n+40) { display: none; } }
+        @container usage (width < 440px) { #deck-pop-root .usage-heat-col:nth-last-child(n+27) { display: none; } }
+        @container usage (width < 310px) { #deck-pop-root .usage-heat-col:nth-last-child(n+24) { display: none; } }
+        @container usage (width < 260px) { #deck-pop-root .usage-heat-col:nth-last-child(n+20) { display: none; } }
+        #deck-pop-root .usage-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
+        #deck-pop-root .usage-foot > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #deck-pop-root .usage-legend { display: inline-flex; flex-shrink: 0; align-items: center; gap: 3px; }
+        #deck-pop-root .usage-legend .usage-cell { width: 9px; height: 9px; border-radius: 2px; }
+        #deck-pop-root .usage-nav { display: flex; align-items: center; gap: 4px; min-height: 20px; font-size: 11px; color: var(--muted-foreground); }
+        #deck-pop-root .usage-nav button[data-usage-shift] { flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; font-size: 14px; line-height: 1; cursor: pointer; }
+        #deck-pop-root .usage-nav button[data-usage-shift]:hover:enabled { color: var(--foreground); background: var(--pop-subtle); }
+        #deck-pop-root .usage-nav button[data-usage-shift]:disabled { opacity: .35; cursor: default; }
+        #deck-pop-root .usage-range { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; height: 20px; padding: 0 5px; font-size: 11px; line-height: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #deck-pop-root button.usage-range { gap: 3px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+        #deck-pop-root button.usage-range:hover, #deck-pop-root button.usage-range[aria-expanded="true"] { color: var(--foreground); background: var(--pop-subtle); }
+        #deck-pop-root .usage-range-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #deck-pop-root .usage-range-caret { flex: none; font-size: 9px; opacity: .7; transition: transform .14s ease; }
+        #deck-pop-root .usage-range[aria-expanded="true"] .usage-range-caret { transform: rotate(180deg); }
+        #deck-pop-root .usage-nav-total { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-left: auto; white-space: nowrap; color: var(--foreground); }
+        #deck-pop-root .usage-bars { display: flex; gap: 3px; height: 72px; margin-bottom: 14px; border-bottom: 1px solid var(--pop-line); }
+        #deck-pop-root .usage-bar { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; }
+        #deck-pop-root .usage-bar-stack { display: flex; flex-direction: column-reverse; width: 100%; max-width: 16px; min-height: 2px; border-radius: 2px 2px 0 0; overflow: hidden; }
+        #deck-pop-root .usage-bar-x { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); font-size: 9.5px; line-height: 14px; white-space: nowrap; color: var(--muted-foreground); }
+        #deck-pop-root .usage-models { display: flex; flex-direction: column; gap: var(--agy-row-gap, 4px); }
+        #deck-pop-root .usage-model { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto; align-items: center; column-gap: 8px; border-radius: 4px; padding: 1px 2px; }
+        #deck-pop-root .usage-dot { width: 10px; height: 10px; border-radius: 3px; }
+        #deck-pop-root .usage-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #deck-pop-root .usage-model-share { min-width: 30px; text-align: right; color: var(--muted-foreground); }
+        #deck-pop-root .usage-model-tokens { min-width: 40px; text-align: right; white-space: nowrap; font-weight: 500; color: var(--foreground); }
+        #deck-pop-root .usage-title[data-usage-tip] { cursor: help; }
+        #deck-pop-root .usage-total[data-usage-tip], #deck-pop-root .usage-model[data-usage-tip], #deck-pop-root .usage-nav-total[data-usage-tip] { transition: background .1s ease; }
+        #deck-pop-root .usage-total[data-usage-tip]:hover, #deck-pop-root .usage-total[data-usage-tip][data-tip-active],
+        #deck-pop-root .usage-model[data-usage-tip]:hover, #deck-pop-root .usage-model[data-usage-tip][data-tip-active],
+        #deck-pop-root .usage-nav-total[data-usage-tip]:hover, #deck-pop-root .usage-nav-total[data-usage-tip][data-tip-active] { background: var(--pop-subtle); }
+        #deck-pop-root .usage-cell[data-usage-tip]:hover, #deck-pop-root .usage-cell[data-usage-tip][data-tip-active] { position: relative; z-index: 1; box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--foreground) 72%, transparent); }
+        #deck-pop-root .usage-bar[data-usage-tip] { border-radius: 3px 3px 0 0; transition: background .1s ease; }
+        #deck-pop-root .usage-bar[data-usage-tip]:hover, #deck-pop-root .usage-bar[data-usage-tip][data-tip-active] { background: var(--pop-subtle); }
+        #deck-pop-root .usage-calendar {
+          position: fixed; inset: auto; margin: 0; top: 0; left: 0; z-index: 2147483647;
+          pointer-events: auto; box-sizing: border-box; width: 224px; max-width: calc(100vw - 16px);
+          padding: 8px; border-radius: 8px; border: 1px solid var(--agy-panel-border, var(--pop-line));
+          background: var(--agy-panel-bg, #ffffff); color: var(--agy-panel-fg, var(--pop-fg));
+          box-shadow: 0 8px 24px rgba(0, 0, 0, .28), 0 1px 3px rgba(0, 0, 0, .18);
+          font-size: 11.5px; font-variant-numeric: tabular-nums;
+          backdrop-filter: var(--agy-panel-blur, blur(8px)); -webkit-backdrop-filter: var(--agy-panel-blur, blur(8px));
+        }
+        #deck-pop-root .usage-cal-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+        #deck-pop-root .usage-cal-title { font-weight: 600; font-size: 12px; color: var(--foreground); }
+        #deck-pop-root .usage-cal-nav { flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--muted-foreground); font: inherit; font-size: 14px; line-height: 1; cursor: pointer; }
+        #deck-pop-root .usage-cal-nav:hover:enabled { color: var(--foreground); background: var(--pop-subtle); }
+        #deck-pop-root .usage-cal-nav:disabled { opacity: .3; cursor: default; }
+        #deck-pop-root .usage-cal-weekdays { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; margin-bottom: 3px; text-align: center; font-size: 10px; color: var(--muted-foreground); }
+        #deck-pop-root .usage-cal-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+        #deck-pop-root .usage-cal-months { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+        #deck-pop-root .usage-cal-cell { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 26px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--foreground); font: inherit; font-size: 11px; line-height: 1; cursor: pointer; }
+        #deck-pop-root .usage-cal-month { height: 30px; font-size: 11.5px; }
+        #deck-pop-root .usage-cal-cell:hover:enabled { background: var(--pop-subtle); }
+        #deck-pop-root .usage-cal-cell[data-outside] { color: var(--muted-foreground); opacity: .55; }
+        #deck-pop-root .usage-cal-cell[data-in-range] { background: color-mix(in srgb, #388bfd 16%, transparent); }
+        #deck-pop-root .usage-cal-cell[data-today] { box-shadow: inset 0 0 0 1px color-mix(in srgb, #388bfd 65%, transparent); }
+        #deck-pop-root .usage-cal-cell[data-selected] { background: #388bfd; color: #fff; font-weight: 600; opacity: 1; }
+        #deck-pop-root .usage-cal-cell:disabled { opacity: .28; cursor: default; }
+        #deck-pop-root .usage-cal-dot { width: 4px; height: 4px; border-radius: 50%; background: #388bfd; margin-top: 2px; flex: none; }
+        #deck-pop-root .usage-cal-cell[data-selected] .usage-cal-dot { background: #fff; }
+        #deck-pop-root .usage-cal-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--pop-line); font-size: 10.5px; color: var(--muted-foreground); }
+        #deck-pop-root .usage-cal-legend { display: inline-flex; align-items: center; gap: 4px; }
+        #deck-pop-root .usage-cal-legend .usage-cal-dot { margin-top: 0; }
+        #deck-pop-root .usage-cal-today { padding: 2px 6px; border: 0; border-radius: 4px; background: var(--pop-subtle); color: var(--foreground); font: inherit; font-size: 10.5px; cursor: pointer; }
+        #deck-pop-root .usage-cal-today:hover:enabled { background: color-mix(in srgb, var(--foreground) 14%, transparent); }
+        #deck-pop-root .usage-cal-today:disabled { opacity: .35; cursor: default; }
+        #deck-pop-root .usage-tooltip {
+          position: fixed; inset: auto; margin: 0; top: 0; left: 0; z-index: 2147483647;
+          pointer-events: none; box-sizing: border-box; width: max-content; max-width: min(296px, calc(100vw - 16px));
+          padding: 8px 10px; border-radius: 8px; border: 1px solid var(--agy-panel-border, var(--pop-line));
+          background: var(--agy-panel-bg, #ffffff); color: var(--agy-panel-fg, var(--pop-fg));
+          box-shadow: 0 6px 20px rgba(0, 0, 0, .28), 0 1px 3px rgba(0, 0, 0, .18);
+          font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums;
+          backdrop-filter: var(--agy-panel-blur, blur(8px)); -webkit-backdrop-filter: var(--agy-panel-blur, blur(8px));
+        }
+        #deck-pop-root .usage-tip-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+        #deck-pop-root .usage-tip-title { font-weight: 600; color: var(--foreground); white-space: nowrap; }
+        #deck-pop-root .usage-tip-meta { font-size: 11px; color: var(--muted-foreground); white-space: nowrap; }
+        #deck-pop-root .usage-tip-total { margin-top: 2px; font-size: 12.5px; font-weight: 600; color: var(--foreground); }
+        #deck-pop-root .usage-tip-rows { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--pop-line); }
+        #deck-pop-root .usage-tip-rows:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+        #deck-pop-root .usage-tip-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        #deck-pop-root .usage-tip-k { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); }
+        #deck-pop-root .usage-tip-dot { width: 7px; height: 7px; border-radius: 2px; flex: none; }
+        #deck-pop-root .usage-tip-v { flex: none; font-weight: 500; color: var(--foreground); white-space: nowrap; }
+        #deck-pop-root .usage-tip-foot { margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--pop-line); font-size: 10.5px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+        #deck-pop-root .usage-tip-prose { color: var(--foreground); overflow-wrap: anywhere; }
         #deck-pop-root[data-panel-transparent="full"] .dk-pop { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08); }
         #deck-pop-root[data-panel-shadow="none"] .dk-pop { box-shadow: none; }
         #deck-pop-root[data-panel-shadow="subtle"] .dk-pop { box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16); }
@@ -616,7 +1170,15 @@ export function pageMount(d, options = null) {
           min-width: 44px;
         }
       </style>
-      <div class="dk-pop dk-quota-pop" data-el="quotaPop"></div>
+      <div class="dk-pop dk-quota-pop" data-el="quotaPop" data-cols="1">
+        <div class="dk-pop-cols" data-el="popCols">
+          <div class="dk-pop-col dk-pop-col-quota" data-el="quotaCol"></div>
+          <div class="dk-pop-col dk-pop-col-usage usage-block" data-usage-block="activity" hidden></div>
+          <div class="dk-pop-col dk-pop-col-usage usage-block" data-usage-block="models" hidden></div>
+        </div>
+      </div>
+      <div class="usage-calendar" data-el="usageCal" role="dialog" aria-modal="false" hidden></div>
+      <div class="usage-tooltip" data-el="usageTip" role="tooltip" hidden></div>
     `;
     popShadow.appendChild(popRoot);
     document.body.appendChild(popHost);
@@ -627,13 +1189,24 @@ export function pageMount(d, options = null) {
     if (!nativeStyle) {
       nativeStyle = document.createElement('style');
       nativeStyle.id = 'agy-capsule-native-layout';
-      nativeStyle.textContent = `
-        .dk-fl-squeezed { min-width: 0 !important; }
-        .dk-model-squeezed { min-width: 0 !important; flex-shrink: 1 !important; overflow: hidden !important; }
-        .dk-model-squeezed-hard { max-width: 112px !important; }
-      `;
       document.head.appendChild(nativeStyle);
     }
+    nativeStyle.textContent = `
+      .dk-fl-squeezed { min-width: 0 !important; }
+      .dk-model-squeezed { min-width: 0 !important; flex-shrink: 1 !important; overflow: hidden !important; }
+      .dk-model-squeezed-hard { max-width: 112px !important; }
+      .dk-native-ctx-merged {
+        width: auto !important;
+        min-width: 28px !important;
+        padding-left: 6px !important;
+        padding-right: 7px !important;
+        gap: 4px !important;
+        border-radius: 9999px !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+      }
+    `;
 
     shadow.appendChild(root);
     footerLeft.appendChild(host);
@@ -641,8 +1214,89 @@ export function pageMount(d, options = null) {
     const grpQuota = root.querySelector('[data-el="grpQuota"]');
     const pill = grpQuota.querySelector('.dk-pill');
     const pop = popRoot.querySelector('[data-el="quotaPop"]');
+    const usageCalEl = popRoot.querySelector('[data-el="usageCal"]');
+    const usageTipEl = popRoot.querySelector('[data-el="usageTip"]');
     const btnRefresh = root.querySelector('[data-el="btnRefresh"]');
     let closeTimer = null;
+
+    const usageUi = createUsagePresentation(presentation.formatTokens, presentation.escapeHtml);
+    const usageState = root._usageState = {
+      ui: usageUi, scale: 'day', period: 'day', anchor: null, calendarOpen: false, calendarCursor: null,
+      keys: { activity: '', models: '' }, tipTarget: null, data: null, dailyWeeklyHistory: null, prefs: null, language: 'zh-CN',
+    };
+
+    const hideUsageTip = () => {
+      if (usageState.tipTarget) {
+        usageState.tipTarget.removeAttribute('data-tip-active');
+        usageState.tipTarget = null;
+      }
+      if (usageTipEl) usageTipEl.hidden = true;
+    };
+    const positionUsageTip = (target) => {
+      if (!usageTipEl || usageTipEl.hidden || !target) return;
+      const rect = target.getBoundingClientRect();
+      const box = usageTipEl.getBoundingClientRect();
+      const pad = 8, gap = 6;
+      const vw = window.innerWidth || 320, vh = window.innerHeight || 500;
+      let top = rect.top - box.height - gap;
+      if (top < pad) top = rect.bottom + gap;
+      top = Math.max(pad, Math.min(vh - box.height - pad, top));
+      let left = rect.left + rect.width / 2 - box.width / 2;
+      left = Math.max(pad, Math.min(vw - box.width - pad, left));
+      usageTipEl.style.left = Math.round(left) + 'px';
+      usageTipEl.style.top = Math.round(top) + 'px';
+    };
+    const showUsageTip = (target) => {
+      if (!usageTipEl) return;
+      const raw = target?.getAttribute?.('data-usage-tip');
+      if (!raw) { hideUsageTip(); return; }
+      if (usageState.tipTarget !== target) {
+        if (usageState.tipTarget) usageState.tipTarget.removeAttribute('data-tip-active');
+        usageState.tipTarget = target;
+        target.setAttribute('data-tip-active', '');
+        usageTipEl.innerHTML = usageUi.tooltipHtml(raw);
+      }
+      usageTipEl.hidden = false;
+      positionUsageTip(target);
+    };
+    const positionUsageCal = () => {
+      const anchor = pop.querySelector('[data-usage-calendar-toggle]');
+      if (!usageCalEl || usageCalEl.hidden || !anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const box = usageCalEl.getBoundingClientRect();
+      const pad = 8, gap = 6;
+      const vw = window.innerWidth || 320, vh = window.innerHeight || 500;
+      let top = rect.bottom + gap;
+      if (top + box.height > vh - pad && rect.top - gap - box.height >= pad) top = rect.top - box.height - gap;
+      top = Math.max(pad, Math.min(vh - box.height - pad, top));
+      let left = rect.left;
+      left = Math.max(pad, Math.min(vw - box.width - pad, left));
+      usageCalEl.style.left = Math.round(left) + 'px';
+      usageCalEl.style.top = Math.round(top) + 'px';
+    };
+    const renderUsageCal = () => {
+      if (!usageCalEl) return;
+      if (!usageState.calendarOpen || !usageState.data || usageState.prefs?.showModelUsage === false || usageState.period === 'month') {
+        usageCalEl.hidden = true;
+        return;
+      }
+      usageCalEl.innerHTML = usageUi.calendarHtml(usageState.data, {
+        today: usageUi.localDay(Date.now()),
+        period: usageState.period,
+        anchor: usageState.anchor,
+        cursor: usageState.calendarCursor,
+        language: usageState.language,
+      });
+      usageCalEl.hidden = false;
+      positionUsageCal();
+    };
+    const closeUsageCal = (redraw = true) => {
+      if (!usageState.calendarOpen) return;
+      usageState.calendarOpen = false;
+      usageState.calendarCursor = null;
+      if (usageCalEl) usageCalEl.hidden = true;
+      if (redraw) root._renderUsagePanels?.();
+    };
 
     const positionPop = () => {
       if (!popRoot.classList.contains('open') && !popRoot.classList.contains('pinned')) return;
@@ -662,10 +1316,42 @@ export function pageMount(d, options = null) {
       }
       const left = Math.max(margin, Math.min(r.left, window.innerWidth - popW - margin));
       pop.style.left = Math.round(left) + 'px';
+      if (usageState.calendarOpen) positionUsageCal();
     };
     root._positionPop = positionPop;
 
+    const renderUsagePanels = () => {
+      const showActivity = usageState.prefs?.showUsageActivity !== false;
+      const showModels = usageState.prefs?.showModelUsage !== false;
+      const cols = 1 + (showActivity ? 1 : 0) + (showModels ? 1 : 0);
+      pop.dataset.cols = String(cols);
+      if (!showModels) closeUsageCal(false);
+      const common = { today: usageUi.localDay(Date.now()), language: usageState.language };
+      const views = {
+        activity: { ...common, scale: usageState.scale },
+        models: { ...common, period: usageState.period, anchor: usageState.anchor, calendarOpen: usageState.calendarOpen, showUnread: !showActivity, dailyWeeklyHistory: usageState.dailyWeeklyHistory },
+      };
+      for (const [name, enabled] of [['activity', showActivity], ['models', showModels]]) {
+        const block = pop.querySelector(`[data-usage-block="${name}"]`);
+        if (!block) continue;
+        if (block.hidden === enabled) block.hidden = !enabled;
+        if (!enabled) continue;
+        const key = JSON.stringify([usageState.data, views[name]]);
+        if (key === usageState.keys[name]) continue;
+        usageState.keys[name] = key;
+        hideUsageTip();
+        block.innerHTML = name === 'activity'
+          ? usageUi.activityHtml(usageState.data, views.activity)
+          : usageUi.modelsHtml(usageState.data, views.models);
+      }
+      if (usageState.calendarOpen) renderUsageCal();
+      positionPop();
+    };
+    root._renderUsagePanels = renderUsagePanels;
+
     const closePinned = () => {
+      hideUsageTip();
+      closeUsageCal(false);
       grpQuota.classList.remove('pinned', 'open');
       popRoot.classList.remove('pinned', 'open');
       pill.setAttribute('aria-expanded', 'false');
@@ -686,6 +1372,8 @@ export function pageMount(d, options = null) {
       closeTimer = setTimeout(() => {
         closeTimer = null;
         if (!grpQuota.classList.contains('pinned')) {
+          hideUsageTip();
+          closeUsageCal(false);
           grpQuota.classList.remove('open');
           popRoot.classList.remove('open');
           pill.setAttribute('aria-expanded', 'false');
@@ -697,9 +1385,15 @@ export function pageMount(d, options = null) {
     grpQuota.addEventListener('mouseleave', scheduleClose);
     pop.addEventListener('mouseenter', openHover);
     pop.addEventListener('mouseleave', scheduleClose);
+    usageCalEl?.addEventListener('mouseenter', openHover);
+    usageCalEl?.addEventListener('mouseleave', scheduleClose);
     pill.addEventListener('click', event => {
       event.stopPropagation();
       const willPin = !grpQuota.classList.contains('pinned');
+      if (!willPin) {
+        hideUsageTip();
+        closeUsageCal(false);
+      }
       grpQuota.classList.toggle('pinned', willPin);
       grpQuota.classList.toggle('open', willPin);
       popRoot.classList.toggle('pinned', willPin);
@@ -723,24 +1417,107 @@ export function pageMount(d, options = null) {
       event.stopPropagation();
       fireRefresh(btnRefresh);
     });
+    usageCalEl?.addEventListener('click', event => {
+      event.stopPropagation();
+      const calControl = event.target?.closest?.('[data-usage-cal-nav], [data-usage-cal-pick], [data-usage-cal-today]');
+      if (!calControl || calControl.disabled) return;
+      const today = usageUi.localDay(Date.now());
+      const earliest = (usageState.data?.days || []).find(item => item?.date && item.date <= today)?.date || '2000-01-01';
+      if (calControl.dataset.usageCalNav) {
+        const delta = Number(calControl.dataset.usageCalNav) || 0;
+        if (usageState.period === 'week') {
+          const maxYear = Number(today.slice(0, 4));
+          const minYear = Math.min(maxYear, Number(earliest.slice(0, 4)));
+          const cur = Number(String(usageState.calendarCursor || (usageState.anchor || today).slice(0, 4)).slice(0, 4));
+          usageState.calendarCursor = String(Math.max(minYear, Math.min(maxYear, cur + delta)));
+        } else {
+          const maxYm = today.slice(0, 7);
+          const minYm = earliest.slice(0, 7) < maxYm ? earliest.slice(0, 7) : maxYm;
+          const cur = usageState.calendarCursor || (usageState.anchor || today).slice(0, 7);
+          const next = usageUi.addMonths(cur, delta);
+          usageState.calendarCursor = next > maxYm ? maxYm : next < minYm ? minYm : next;
+        }
+        renderUsageCal();
+        return;
+      }
+      if (calControl.dataset.usageCalPick) {
+        const picked = calControl.dataset.usageCalPick;
+        usageState.anchor = picked >= today ? null : picked;
+        closeUsageCal(false);
+        renderUsagePanels();
+        return;
+      }
+      if ('usageCalToday' in calControl.dataset) {
+        usageState.anchor = null;
+        closeUsageCal(false);
+        renderUsagePanels();
+      }
+    });
     pop.addEventListener('click', event => {
-      const target = event.target.closest('[data-action="refresh"]');
+      const target = event.target?.closest?.('[data-action="refresh"]');
       if (target) {
         event.stopPropagation();
         fireRefresh(target);
+        return;
       }
+      const control = event.target?.closest?.('[data-usage-scale], [data-usage-period], [data-usage-shift], [data-usage-calendar-toggle]');
+      if (!control || control.disabled) {
+        if (usageState.calendarOpen) closeUsageCal();
+        return;
+      }
+      event.stopPropagation();
+      if ('usageCalendarToggle' in control.dataset) {
+        if (usageState.calendarOpen) {
+          closeUsageCal();
+        } else if (usageState.data && usageState.prefs?.showModelUsage !== false && usageState.period !== 'month') {
+          hideUsageTip();
+          const today = usageUi.localDay(Date.now());
+          const effective = usageState.anchor || today;
+          usageState.calendarOpen = true;
+          usageState.calendarCursor = usageState.period === 'week' ? effective.slice(0, 4) : effective.slice(0, 7);
+          renderUsagePanels();
+        }
+        return;
+      }
+      const { usageScale, usagePeriod, usageShift } = control.dataset;
+      if (usageScale) usageState.scale = usageScale;
+      if (usagePeriod) { usageState.period = usagePeriod; usageState.anchor = null; closeUsageCal(false); }
+      if (usageShift) {
+        const today = usageUi.localDay(Date.now());
+        const next = usageUi.stepAnchor(usageState.anchor || today, usageState.period, Number(usageShift), today);
+        usageState.anchor = next >= today ? null : next;
+        closeUsageCal(false);
+      }
+      renderUsagePanels();
     });
+    pop.addEventListener('pointerover', event => {
+      const target = event.target?.closest?.('[data-usage-tip]');
+      if (target) showUsageTip(target);
+    });
+    pop.addEventListener('pointerout', event => {
+      const target = event.target?.closest?.('[data-usage-tip]');
+      if (!target) return;
+      const related = event.relatedTarget?.closest?.('[data-usage-tip]');
+      if (related !== target) hideUsageTip();
+    });
+    pop.addEventListener('scroll', () => {
+      hideUsageTip();
+      if (usageState.calendarOpen) closeUsageCal();
+    }, { passive: true });
 
     const onDocClick = event => {
       if (!grpQuota.classList.contains('pinned')) return;
       const path = event.composedPath?.() || [];
-      if (!path.includes(grpQuota) && !path.includes(pop)) closePinned();
+      if (!path.includes(grpQuota) && !path.includes(pop) && (!usageCalEl || !path.includes(usageCalEl))) closePinned();
     };
     const onKeyDown = event => {
-      if (event.key === 'Escape' && grpQuota.classList.contains('pinned')) closePinned();
+      if (event.key === 'Escape' && (grpQuota.classList.contains('pinned') || usageState.calendarOpen)) closePinned();
     };
     const onViewportChange = () => {
-      if (popRoot.classList.contains('open') || popRoot.classList.contains('pinned')) positionPop();
+      if (popRoot.classList.contains('open') || popRoot.classList.contains('pinned')) {
+        hideUsageTip();
+        positionPop();
+      }
     };
     document.addEventListener('click', onDocClick, true);
     document.addEventListener('keydown', onKeyDown, true);
@@ -753,6 +1530,8 @@ export function pageMount(d, options = null) {
     host._dispose = () => {
       if (closeTimer) clearTimeout(closeTimer);
       clearTimeout(root._layoutTimer);
+      hideUsageTip();
+      closeUsageCal(false);
       document.removeEventListener('click', onDocClick, true);
       document.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onViewportChange, true);
@@ -763,6 +1542,10 @@ export function pageMount(d, options = null) {
         child.classList.remove('dk-model-squeezed', 'dk-model-squeezed-hard');
       }
       popHost.remove();
+      host._ctxHost?._mergedBtn?.classList?.remove('dk-native-ctx-merged');
+      if (host._ctxHost) host._ctxHost._mergedBtn = null;
+      host._ctxHost?.remove();
+      host._ctxHost = null;
       host.remove();
     };
   } else {
@@ -773,11 +1556,16 @@ export function pageMount(d, options = null) {
   const popHost = host._popHost;
   const popRoot = host._popRoot;
   const labels = presentation.apply(root, d.prefs);
-  if (popRoot) presentation.apply(popRoot, d.prefs);
+  const detailLang = presentation.detailLocale(d.prefs);
+  const detailLabels = presentation.dictionaries[detailLang] || presentation.dictionaries['zh-CN'];
+  if (popRoot) presentation.apply(popRoot, d.prefs, { language: detailLang });
   const visual = presentation.appearance(d.prefs);
   root.querySelector('[data-el="segGemini"]').dataset.quotaStyle = visual.footerGeminiStyle;
   root.querySelector('[data-el="segClaude"]').dataset.quotaStyle = visual.footerClaudeStyle;
   root._deckData = d;
+  const ctxView = options?.view || footerLeft.closest('[data-testid="conversation-view"]') || null;
+  const ctxPrimary = options?.primary !== false;
+  host._ctxHost = mountContextBadge(footerLeft, ctxView, ctxPrimary, d, host._ctxHost || null);
 
   // 应用字体大小与字重
   const fs = d.prefs?.footerFontSize;
@@ -799,19 +1587,26 @@ export function pageMount(d, options = null) {
   const grpQuota = root.querySelector('[data-el="grpQuota"]');
   const quotaPill = grpQuota.querySelector('.dk-pill');
   const btnRefresh = root.querySelector('[data-el="btnRefresh"]');
-  quotaPill.setAttribute('aria-label', [labels.quota, d.staleNote].filter(Boolean).join(' · '));
+  quotaPill.setAttribute('aria-label', [detailLabels.quota, d.staleNote].filter(Boolean).join(' · '));
   quotaPill.toggleAttribute('data-stale', d.isStale === true);
-  const refreshTip = [labels.refreshNow || 'Refresh quota', d.staleNote].filter(Boolean).join(' · ');
+  const refreshTip = [detailLabels.refreshNow || 'Refresh quota', d.staleNote].filter(Boolean).join(' · ');
   btnRefresh.title = refreshTip;
-  btnRefresh.setAttribute('aria-label', labels.refreshNow || 'Refresh quota');
+  btnRefresh.setAttribute('aria-label', detailLabels.refreshNow || 'Refresh quota');
 
-  const quotaPop = popRoot?.querySelector('[data-el="quotaPop"]');
-  if (quotaPop && quotaPop.innerHTML !== d.quotaHtml) {
-    quotaPop.innerHTML = d.quotaHtml;
-    const popRefresh = quotaPop.querySelector('[data-action="refresh"]');
+  const quotaCol = popRoot?.querySelector('[data-el="quotaCol"]');
+  if (quotaCol && quotaCol.innerHTML !== d.quotaHtml) {
+    quotaCol.innerHTML = d.quotaHtml;
+    const popRefresh = quotaCol.querySelector('[data-action="refresh"]');
     if (popRefresh) popRefresh.title = refreshTip;
-    presentation.applyQuotaTooltips(quotaPop, labels);
-    root._positionPop?.();
+    presentation.applyQuotaTooltips(quotaCol, detailLabels);
+  }
+  const uState = root._usageState;
+  if (uState) {
+    uState.data = d.usageData ?? null;
+    uState.dailyWeeklyHistory = d.dailyWeeklyHistory || null;
+    uState.prefs = d.prefs || null;
+    uState.language = detailLang;
+    root._renderUsagePanels?.();
   }
 
   const setMeter = (elKey, pctText, frac, prefs, windowKind = '5h', dailyBurnPct = 0) => {
@@ -907,7 +1702,8 @@ export function pageMount(d, options = null) {
     setCd('cdCWk', claude?.resetWk);
 
     // 同步悬停 title
-    const dict = presentation.dictionaries[presentation.systemLocale(cur.prefs)] || presentation.dictionaries['zh-CN'];
+    const detailLang = presentation.detailLocale(cur.prefs);
+    const dict = presentation.dictionaries[detailLang] || presentation.dictionaries['zh-CN'];
     const pair5h = root.querySelector('[data-el="pair5h"]');
     const pairWk = root.querySelector('[data-el="pairWk"]');
     if (pair5h && gemini) {
@@ -932,7 +1728,7 @@ export function pageMount(d, options = null) {
       for (const el of popRoot.querySelectorAll('[data-reset-time]')) {
         const iso = el.dataset.resetTime;
         if (!iso) continue;
-        const next = presentation.formatReset(iso, cur.prefs, now);
+        const next = presentation.formatReset(iso, cur.prefs, now, detailLang);
         if (el.textContent !== next) el.textContent = next;
       }
     }
@@ -954,7 +1750,7 @@ export function pageMount(d, options = null) {
         return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
       };
       const children = Array.from(footerLeft.children);
-      const nativeChildren = children.slice(0, children.indexOf(host)).filter(el => visible(el) || el.classList.contains('dk-model-squeezed'));
+      const nativeChildren = children.slice(0, children.indexOf(host)).filter(el => !el.hasAttribute?.('data-agy-capsule-ctx') && (visible(el) || el.classList.contains('dk-model-squeezed')));
       const modeClasses = ['dk-hide-c-wk-cd', 'dk-hide-c-wk', 'dk-hide-claude', 'dk-compact'];
       const modes = [
         { classes: [], compress: '' },
@@ -1005,7 +1801,10 @@ export function pageMount(d, options = null) {
 function installRuntime(owner, hash) {
   if (globalThis.__agyCapsuleDeck?.owner > owner) return 'superseded';
   globalThis.__agyCapsuleDeck?.dispose?.();
-  for (const el of document.querySelectorAll('[data-agy-capsule-pop]')) {
+  for (const el of document.querySelectorAll('.dk-native-ctx-merged')) {
+    el.classList.remove('dk-native-ctx-merged');
+  }
+  for (const el of document.querySelectorAll('[data-agy-capsule-pop], [data-agy-capsule-ctx]')) {
     if (el.dataset.instanceTs !== String(owner)) el.remove();
   }
 
@@ -1052,13 +1851,14 @@ function installRuntime(owner, hash) {
     for (const item of found) {
       let entry = mainHosts.get(item.footer);
       if (!entry) {
-        entry = { footer: item.footer, primary: item.primary, host: null };
+        entry = { footer: item.footer, view: item.view, primary: item.primary, host: null };
         mainHosts.set(item.footer, entry);
       } else {
+        entry.view = item.view;
         entry.primary = item.primary;
       }
       if (render && latestData) {
-        pageMount(toView(latestData), { footer: item.footer, primary: item.primary });
+        pageMount(toView(latestData), { footer: item.footer, view: item.view, primary: item.primary });
         entry.host = item.footer.querySelector(':scope > [data-agy-capsule-main]');
       }
     }
@@ -1083,6 +1883,15 @@ function installRuntime(owner, hash) {
   if (observer && document.body) {
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
   }
+
+  // 每 2 秒轻量刷新内存中的上下文占用（零 CDP 通信，无变化不改 DOM）。
+  const contextTimer = setInterval(() => {
+    if (disposed || document.hidden || !latestData) return;
+    for (const entry of mainHosts.values()) {
+      if (!entry.host) continue;
+      entry.host._ctxHost = mountContextBadge(entry.footer, entry.view, entry.primary, { prefs: latestData.prefs, instanceTs: owner }, entry.host._ctxHost || null);
+    }
+  }, 2_000);
 
   // 每 15 秒本地轻量更新分钟级倒计时（无 CDP 通信、无全量重排）。
   const countdownTimer = setInterval(() => {
@@ -1121,6 +1930,7 @@ function installRuntime(owner, hash) {
       disposed = true;
       clearTimeout(observerTimer);
       clearTimeout(activityTimer);
+      clearInterval(contextTimer);
       clearInterval(countdownTimer);
       window.removeEventListener('focus', notifyActivityChange);
       document.removeEventListener('visibilitychange', notifyActivityChange);
@@ -1129,7 +1939,10 @@ function installRuntime(owner, hash) {
         delete window.__agyCapsuleQuotaManualRefresh;
       }
       for (const [footer, entry] of [...mainHosts]) removeMain(footer, entry);
-      for (const el of document.querySelectorAll('[data-agy-capsule-pop]')) el.remove();
+      for (const el of document.querySelectorAll('.dk-native-ctx-merged')) {
+        el.classList.remove('dk-native-ctx-merged');
+      }
+      for (const el of document.querySelectorAll('[data-agy-capsule-pop], [data-agy-capsule-ctx]')) el.remove();
       if (globalThis.__agyCapsuleDeck === api) delete globalThis.__agyCapsuleDeck;
     },
   };
@@ -1139,10 +1952,26 @@ function installRuntime(owner, hash) {
 }
 
 export function buildRuntimeBundle(owner = INSTANCE_TS) {
-  const functions = [findMainFooters, resolveFooterPools, toView, resetHeader, pageMount, installRuntime].map(fn => fn.toString()).join('\n');
+  const functions = [
+    findMainFooters,
+    composerConversationId,
+    conversationIdOf,
+    conversationIdFromPath,
+    readConversationState,
+    readConversationContext,
+    formatCompactTokens,
+    findContextMountTarget,
+    mountContextBadge,
+    resolveFooterPools,
+    toView,
+    resetHeader,
+    createUsagePresentation,
+    pageMount,
+    installRuntime,
+  ].map(fn => fn.toString()).join('\n');
   const source = getPresentationScript() + '\n' + functions;
   const hash = createHash('sha256').update(source).digest('hex').slice(0, 16);
-  const code = `(()=>{const INSTANCE_TS=${Number(owner)};if(globalThis.__agyCapsuleDeck?.owner>INSTANCE_TS)return 'superseded';${source}\nconst {dictionaries,systemLocale,escapeHtml,appearance,quotaView,quotaStaleNote,makeRingSvg}=globalThis.__agyCapsulePresentation;\nreturn installRuntime(INSTANCE_TS,${JSON.stringify(hash)});})()`;
+  const code = `(()=>{const INSTANCE_TS=${Number(owner)};if(globalThis.__agyCapsuleDeck?.owner>INSTANCE_TS)return 'superseded';${source}\nconst {dictionaries,systemLocale,detailLocale,escapeHtml,appearance,quotaView,quotaStaleNote,makeRingSvg}=globalThis.__agyCapsulePresentation;\nreturn installRuntime(INSTANCE_TS,${JSON.stringify(hash)});})()`;
   return { code, hash };
 }
 

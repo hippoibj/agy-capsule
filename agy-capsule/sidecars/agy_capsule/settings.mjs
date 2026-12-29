@@ -4,8 +4,12 @@ import { dirname, join } from 'node:path';
 
 export const DEFAULT_SETTINGS = Object.freeze({
   language: 'zh-CN',
+  detailLanguage: 'zh-CN',
   settingsLanguage: 'zh-CN',
   showQuotaCapsule: true,
+  showContextInFooter: true,
+  showUsageActivity: true,
+  showModelUsage: true,
   showQuotaSidebar: true,
   quotaRefreshForegroundSec: 30,
   quotaRefreshBackgroundSec: 60,
@@ -39,8 +43,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
 
 const choices = {
   language: ['en', 'zh-CN', 'zh-TW'],
+  detailLanguage: ['en', 'zh-CN', 'zh-TW'],
   settingsLanguage: ['en', 'zh-CN', 'zh-TW'],
   showQuotaCapsule: [true, false],
+  showContextInFooter: [true, false],
+  showUsageActivity: [true, false],
+  showModelUsage: [true, false],
   showQuotaSidebar: [true, false],
   showCountdownInFooter: [true, false],
   showClaudeQuotaInFooter: [true, false],

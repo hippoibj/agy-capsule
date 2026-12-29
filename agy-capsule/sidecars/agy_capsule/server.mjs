@@ -14,6 +14,9 @@ import { installAsyncHostRoutes, installEpipeGuard } from './host_bridge.mjs';
 import { loopbackFetch } from './loopback_fetch.mjs';
 import { startLsWatchdog } from './ls_watchdog.mjs';
 import { startSelfReloadWatcher } from './reload.mjs';
+import { createUsageHistory } from './usage_history.mjs';
+import { createUsageArchive } from './usage_archive.mjs';
+import { readConversationUsage } from './usage_reader.mjs';
 
 const settingsStore = createSettingsStore();
 const presentation = createPresentation();
@@ -43,7 +46,62 @@ function resolveProductRoots(dataDir) {
 
 const productRoots = resolveProductRoots(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR);
 
-const NO_QUOTA = { quotaGroups: [], dailyWeeklyBurn: {}, cloudPaygo: false, hideQuota: false, quotaPaused: false, quotaStale: false, quotaStaleAt: null, quotaUpdatedAt: null, geminiResets: null };
+function conversationDirectories(dataDir) {
+  if (dataDir) {
+    const root = resolve(dataDir);
+    for (let dir = root; dir !== dirname(dir); dir = dirname(dir)) {
+      if (basename(dir) === 'sidecar_data') return [join(dirname(dir), 'conversations')];
+    }
+    return [join(root, 'conversations')];
+  }
+  return ['antigravity', 'antigravity-ide', 'antigravity-cli'].map(product =>
+    join(homedir(), '.gemini', product, 'conversations'));
+}
+const conversationDirs = conversationDirectories(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR);
+const usageArchive = createUsageArchive();
+const usageHistory = createUsageHistory({
+  directories: conversationDirs,
+  readRequests: readConversationUsage,
+  archive: usageArchive,
+});
+const USAGE_SCAN_INTERVAL_MS = 30_000;
+let cachedUsageData = null;
+let cachedUsageSig = '';
+let lastUsageScanAt = 0;
+let usageScanInFlight = null;
+
+function usageEnabled(prefs = settingsStore.read()) {
+  return prefs.showUsageActivity !== false || prefs.showModelUsage !== false;
+}
+
+async function refreshUsageHistory({ force = false } = {}) {
+  if (!usageEnabled()) {
+    usageHistory.clear();
+    cachedUsageData = null;
+    cachedUsageSig = '';
+    lastUsageScanAt = 0;
+    return null;
+  }
+  if (usageScanInFlight) return usageScanInFlight;
+  if (!force && cachedUsageData && Date.now() - lastUsageScanAt < USAGE_SCAN_INTERVAL_MS) {
+    return cachedUsageData;
+  }
+  const run = usageHistory.read().then(nextData => {
+    lastUsageScanAt = Date.now();
+    const nextSig = JSON.stringify(nextData);
+    const changed = cachedUsageData === null || nextSig !== cachedUsageSig;
+    cachedUsageData = nextData;
+    cachedUsageSig = nextSig;
+    if (changed) void deckInjector?.tick?.();
+    return nextData;
+  }).catch(() => cachedUsageData).finally(() => {
+    if (usageScanInFlight === run) usageScanInFlight = null;
+  });
+  usageScanInFlight = run;
+  return run;
+}
+
+const NO_QUOTA = { quotaGroups: [], dailyWeeklyBurn: {}, dailyWeeklyHistory: {}, cloudPaygo: false, hideQuota: false, quotaPaused: false, quotaStale: false, quotaStaleAt: null, quotaUpdatedAt: null, geminiResets: null, usageData: null };
 let cachedQuota = null;
 let cachedQuotaSig = '';
 let lastQuotaSuccessAt = 0;
@@ -160,11 +218,16 @@ function buildQuotaPayload(prefs = settingsStore.read(), surface = 'deck') {
   const stale = state.paused || state.consecutiveErrors > 0 || (lastQuotaSuccessAt > 0 && Date.now() - lastQuotaSuccessAt >= staleThresholdMs);
   const geminiResets = resetFeedEnabled(prefs) ? (resetFeed.read() ?? null) : null;
   const dailyWeeklyBurn = dailyWeeklyTracker.snapshot();
+  const dailyWeeklyHistory = dailyWeeklyTracker.historySnapshot();
+  const includeUsage = surface === 'deck' && usageEnabled(prefs);
+  if (includeUsage) void refreshUsageHistory();
+  const usageData = includeUsage ? cachedUsageData : null;
   if (!cachedQuota) {
     return {
       prefs,
       quotaGroups: [],
       dailyWeeklyBurn,
+      dailyWeeklyHistory,
       cloudPaygo: false,
       hideQuota: false,
       quotaPaused: state.paused,
@@ -172,12 +235,14 @@ function buildQuotaPayload(prefs = settingsStore.read(), surface = 'deck') {
       quotaStaleAt: stale && lastQuotaSuccessAt > 0 ? lastQuotaSuccessAt : null,
       quotaUpdatedAt: lastQuotaSuccessAt > 0 ? lastQuotaSuccessAt : null,
       geminiResets,
+      usageData,
     };
   }
   return {
     prefs,
     quotaGroups: cachedQuota.quotaGroups,
     dailyWeeklyBurn,
+    dailyWeeklyHistory,
     cloudPaygo: cachedQuota.cloudPaygo,
     hideQuota: cachedQuota.hideQuota,
     quotaPaused: state.paused,
@@ -185,6 +250,7 @@ function buildQuotaPayload(prefs = settingsStore.read(), surface = 'deck') {
     quotaStaleAt: stale && lastQuotaSuccessAt > 0 ? lastQuotaSuccessAt : null,
     quotaUpdatedAt: lastQuotaSuccessAt > 0 ? lastQuotaSuccessAt : null,
     geminiResets,
+    usageData,
   };
 }
 
@@ -195,6 +261,9 @@ function triggerManualRefresh() {
     void resetFeed.refresh({ force: true }).then(updated => {
       if (updated) void deckInjector?.tick?.();
     });
+  }
+  if (usageEnabled(prefs)) {
+    void refreshUsageHistory({ force: true });
   }
 }
 
@@ -254,6 +323,9 @@ export async function startPanel(loadSdk = () => import('sidecar_sdk'), env = pr
     if (resetFeedEnabled(prefs) && (!prev.showGeminiResets || prev.geminiResetsIntervalMin !== prefs.geminiResetsIntervalMin)) {
       void resetFeed.refresh().then(updated => { if (updated) void deckInjector?.tick?.(); });
     }
+    if (usageEnabled(prev) !== usageEnabled(prefs)) {
+      void refreshUsageHistory({ force: true });
+    }
     void deckInjector?.tick?.();
     return prefs;
   }, 'POST');
@@ -287,6 +359,7 @@ if (isMain && (process.env.ANTIGRAVITY_LS_ADDRESS || process.env.ANTIGRAVITY_SID
     stopLsWatchdog();
     stopWatching();
     if (sidebarIdleTimer) { clearTimeout(sidebarIdleTimer); sidebarIdleTimer = null; }
+    usageHistory.clear();
     quotaScheduler.dispose();
     console.log('[agy-capsule] restarting/stopping:', reason);
     try { await injector.stop(); }

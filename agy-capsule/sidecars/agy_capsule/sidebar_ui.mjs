@@ -2,7 +2,7 @@ import { DEFAULT_SETTINGS } from './settings.mjs';
 import { getPresentationScript } from './ui.mjs';
 import { resetHeader } from './gemini_resets.mjs';
 
-export const PANEL_VERSION = 206;
+export const PANEL_VERSION = 216;
 
 export function createSidebarHtml() {
   const presentationBootstrap = getPresentationScript();
@@ -299,6 +299,18 @@ export function createSidebarHtml() {
     <div class="scope-title" data-i18n="scopeQuota"></div>
     <div class="card">
       <label class="row"><span class="row-label" data-i18n="showQuotaCapsule"></span><input type="checkbox" data-check="showQuotaCapsule" /></label>
+      <label class="row">
+        <div><div class="row-label" data-i18n="showContextInFooter"></div><div class="row-tip" data-i18n="showContextInFooterTip"></div></div>
+        <input type="checkbox" data-check="showContextInFooter" />
+      </label>
+      <label class="row">
+        <div><div class="row-label" data-i18n="showUsageActivity"></div><div class="row-tip" data-i18n="showUsageActivityTip"></div></div>
+        <input type="checkbox" data-check="showUsageActivity" />
+      </label>
+      <label class="row">
+        <div><div class="row-label" data-i18n="showModelUsage"></div><div class="row-tip" data-i18n="showModelUsageTip"></div></div>
+        <input type="checkbox" data-check="showModelUsage" />
+      </label>
       <label class="row"><span class="row-label" data-i18n="showQuotaSidebar"></span><input type="checkbox" data-check="showQuotaSidebar" /></label>
       <div class="row">
         <div><div class="row-label" data-i18n="quotaRefreshInterval"></div><div class="row-tip" data-i18n="quotaRefreshIntervalTip"></div></div>
@@ -455,6 +467,14 @@ export function createSidebarHtml() {
         </div>
       </div>
       <div class="row">
+        <span class="row-label" data-i18n="detailLanguage"></span>
+        <div class="seg">
+          <button type="button" data-pick="detailLanguage" data-val="zh-CN">简中</button>
+          <button type="button" data-pick="detailLanguage" data-val="zh-TW">繁中</button>
+          <button type="button" data-pick="detailLanguage" data-val="en">EN</button>
+        </div>
+      </div>
+      <div class="row">
         <span class="row-label" data-i18n="settingsLanguage"></span>
         <div class="seg">
           <button type="button" data-pick="settingsLanguage" data-val="zh-CN">简中</button>
@@ -494,8 +514,8 @@ export function createSidebarHtml() {
   }
 
   function syncSettingsUi() {
-    P.apply(document.body, prefs);
-    const dict = P.dictionaries[P.systemLocale(prefs)] || P.dictionaries['zh-CN'];
+    P.apply(document.body, prefs, { language: P.detailLocale(prefs) });
+    const dict = P.dictionaries[P.detailLocale(prefs)] || P.dictionaries['zh-CN'];
     const btnRefresh = document.getElementById('btn-refresh');
     if (btnRefresh) btnRefresh.title = dict.refreshNow || 'Refresh';
 
@@ -549,7 +569,8 @@ export function createSidebarHtml() {
 
   function renderQuota() {
     if (!latest) return;
-    const dict = P.dictionaries[P.systemLocale(prefs)] || P.dictionaries['zh-CN'];
+    const lang = P.detailLocale(prefs);
+    const dict = P.dictionaries[lang] || P.dictionaries['zh-CN'];
 
     // CDP 状态卡片
     const cdpCard = document.getElementById('cdp-card');
@@ -569,7 +590,6 @@ export function createSidebarHtml() {
 
     // Gemini Resets 动态区
     const feedEl = document.getElementById('reset-feed');
-    const lang = P.systemLocale(prefs);
     feedEl.innerHTML = prefs.showGeminiResets && latest.geminiResets
       ? resetHeader(latest.geminiResets, lang, P.escapeHtml, Date.now(), prefs.showGeminiResetsSource !== false)
       : '';
@@ -580,7 +600,7 @@ export function createSidebarHtml() {
       listEl.innerHTML = '<div class="empty-box"><strong>' + P.escapeHtml(dict.cloudPaygoTitle) + '</strong><div style="margin-top:4px">' + P.escapeHtml(dict.cloudPaygoDesc) + '</div></div>';
       return;
     }
-    const groups = P.quotaView(latest.quotaGroups, prefs, dict, Date.now(), latest.dailyWeeklyBurn || {});
+    const groups = P.quotaView(latest.quotaGroups, prefs, dict, Date.now(), latest.dailyWeeklyBurn || {}, lang);
     if (!groups.length) {
       listEl.innerHTML = '<div class="empty-box">' + P.escapeHtml(dict.noQuota) + '</div>';
       return;
@@ -607,10 +627,11 @@ export function createSidebarHtml() {
 
   function refreshCountdowns() {
     const now = Date.now();
+    const lang = P.detailLocale(prefs);
     for (const el of document.querySelectorAll('#pool-list [data-reset-time]')) {
       const iso = el.dataset.resetTime;
       if (!iso) continue;
-      const next = P.formatReset(iso, prefs, now);
+      const next = P.formatReset(iso, prefs, now, lang);
       if (el.textContent !== next) el.textContent = next;
     }
   }
@@ -664,7 +685,7 @@ export function createSidebarHtml() {
 
   // CDP 修复与关闭
   document.getElementById('btn-fix-cdp').addEventListener('click', async () => {
-    const dict = P.dictionaries[P.systemLocale(prefs)] || P.dictionaries['zh-CN'];
+    const dict = P.dictionaries[P.detailLocale(prefs)] || P.dictionaries['zh-CN'];
     const msg = document.getElementById('cdp-fix-msg');
     try {
       const res = await postJson('/api/fix-cdp-shortcut', {});

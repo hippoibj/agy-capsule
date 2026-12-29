@@ -25,6 +25,14 @@ export function createPresentation() {
       scopeAppearance: 'Appearance & Font',
       scopeGeneral: 'Language & Startup',
       showQuotaCapsule: 'Footer quota capsule',
+      showContextInFooter: 'Context usage in footer',
+      showContextInFooterTip: 'Show current conversation context ring and percentage right after the native usage ring (falls back to the start of the right toolbar or footer left; red above 70%).',
+      contextUsedTip: 'Context used {pct}% ({used} / {limit} tokens)',
+      contextHighWarn: 'High context usage',
+      showUsageActivity: 'Token activity in popup',
+      showUsageActivityTip: 'Show local token totals and daily/weekly heatmap beside the quota panel.',
+      showModelUsage: 'Usage by model in popup',
+      showModelUsageTip: 'Show per-model stacked chart and share breakdown beside the quota panel.',
       showQuotaSidebar: 'Sidebar quota view',
       quotaRefreshInterval: 'Refresh interval (sec)',
       quotaRefreshIntervalTip: 'Foreground polls while the window is visible (10–3600s); background polls while minimized or hidden (0 = pause, or 10–3600s).',
@@ -89,7 +97,8 @@ export function createPresentation() {
       shadowSubtle: 'Subtle',
       shadowRich: 'Rich',
       panelTransparency: 'Panel transparency',
-      language: 'Display language',
+      language: 'Capsule language',
+      detailLanguage: 'Detail language',
       settingsLanguage: 'Settings language',
       notifyCdpRestart: 'Debug port startup alert',
       notifyCdpRestartTip: 'Show a desktop reminder if Antigravity starts without the local debugging port.',
@@ -131,6 +140,14 @@ export function createPresentation() {
       scopeAppearance: '外观与字体',
       scopeGeneral: '语言与启动提示',
       showQuotaCapsule: '底栏显示额度胶囊',
+      showContextInFooter: '底栏显示上下文占用',
+      showContextInFooterTip: '优先在官方用量圆环右侧显示当前对话的上下文环形与百分比（超过 70% 标红；找不到圆环时回退至右侧工具区最前或底栏最左侧）。',
+      contextUsedTip: '上下文已用 {pct}%（{used} / {limit} tokens）',
+      contextHighWarn: '上下文偏高',
+      showUsageActivity: '浮层显示 Token 活动',
+      showUsageActivityTip: '在底栏额度浮层右侧横向展示本机 Token 统计与每日/每周热力图。',
+      showModelUsage: '浮层显示按模型统计',
+      showModelUsageTip: '在底栏额度浮层右侧横向展示按日/周/月的模型用量柱状图与占比。',
       showQuotaSidebar: '侧栏显示额度',
       quotaRefreshInterval: '额度刷新间隔（秒）',
       quotaRefreshIntervalTip: '窗口可见时按前台间隔拉取（10–3600 秒）；窗口最小化或隐藏时按后台间隔拉取（0 = 暂停，或 10–3600 秒）。',
@@ -165,7 +182,7 @@ export function createPresentation() {
       weeklyDailyBurnCriticalTip: '当天累计消耗周额度达到该比例时将周额度标红（不影响低于红阈值时标红；填 0 关闭）。',
       dailyWeeklyUsed: '今日已用周额度 {n}%',
       dailyWeeklyBurnHit: '已达当日预警',
-      dailyWeeklyBadge: '今日周用 {n}%',
+      dailyWeeklyBadge: '日/周：{n}%',
       quotaIndicator: '详情图形',
       bar: '进度条',
       ring: '圆环',
@@ -195,8 +212,9 @@ export function createPresentation() {
       shadowSubtle: '轻',
       shadowRich: '深',
       panelTransparency: '面板透明度',
-      language: '显示语言',
-      settingsLanguage: '设置语言',
+      language: '底栏胶囊语言',
+      detailLanguage: '详情信息语言',
+      settingsLanguage: '设置界面语言',
       notifyCdpRestart: '异常启动系统提醒',
       notifyCdpRestartTip: 'Antigravity 未带调试端口启动时弹出一次系统提醒。',
       cdpNotifyTitle: 'agy-capsule：底栏胶囊未连接',
@@ -237,6 +255,14 @@ export function createPresentation() {
       scopeAppearance: '外觀與字體',
       scopeGeneral: '語言與啟動提示',
       showQuotaCapsule: '底欄顯示額度膠囊',
+      showContextInFooter: '底欄顯示上下文佔用',
+      showContextInFooterTip: '優先在官方用量圓環右側顯示目前對話的上下文圓環與百分比（超過 70% 標紅；找不到圓環時退回右側工具區最前或底欄最左側）。',
+      contextUsedTip: '上下文已用 {pct}%（{used} / {limit} tokens）',
+      contextHighWarn: '上下文偏高',
+      showUsageActivity: '浮層顯示 Token 活動',
+      showUsageActivityTip: '在底欄額度浮層右側橫向顯示本機 Token 統計與每日/每週熱力圖。',
+      showModelUsage: '浮層顯示按模型統計',
+      showModelUsageTip: '在底欄額度浮層右側橫向顯示按日/週/月的模型用量柱狀圖與佔比。',
       showQuotaSidebar: '側欄顯示額度',
       quotaRefreshInterval: '額度重新整理間隔（秒）',
       quotaRefreshIntervalTip: '視窗可見時按前景間隔拉取（10–3600 秒）；視窗最小化或隱藏時按背景間隔拉取（0 = 暫停，或 10–3600 秒）。',
@@ -271,7 +297,7 @@ export function createPresentation() {
       weeklyDailyBurnCriticalTip: '當天累計消耗每週額度達此比例時將每週額度標紅（不影響低於紅閾值時標紅；填 0 關閉）。',
       dailyWeeklyUsed: '今日已用每週額度 {n}%',
       dailyWeeklyBurnHit: '已達當日預警',
-      dailyWeeklyBadge: '今日週用 {n}%',
+      dailyWeeklyBadge: '日/週：{n}%',
       quotaIndicator: '詳情圖形',
       bar: '進度條',
       ring: '圓環',
@@ -301,8 +327,9 @@ export function createPresentation() {
       shadowSubtle: '輕',
       shadowRich: '深',
       panelTransparency: '面板透明度',
-      language: '顯示語言',
-      settingsLanguage: '設定語言',
+      language: '底欄膠囊語言',
+      detailLanguage: '詳情資訊語言',
+      settingsLanguage: '設定介面語言',
       notifyCdpRestart: '異常啟動系統提醒',
       notifyCdpRestartTip: 'Antigravity 未帶除錯連接埠啟動時彈出系統提醒。',
       cdpNotifyTitle: 'agy-capsule：底欄膠囊未連線',
@@ -334,6 +361,11 @@ export function createPresentation() {
   function systemLocale(prefs) {
     const nav = typeof navigator !== 'undefined' ? navigator : null;
     return locale(prefs, [nav?.language, ...(nav?.languages || [])]);
+  }
+
+  function detailLocale(prefs = {}) {
+    if (dictionaries[prefs?.detailLanguage]) return prefs.detailLanguage;
+    return systemLocale(prefs);
   }
 
   const DEFAULT_QUOTA_COLORS = { critical: '#e51919', warning: '#eab308', normal: '#18181b' };
@@ -467,7 +499,7 @@ export function createPresentation() {
   }
 
   function quotaStaleNote(at, prefs = {}, paused = false) {
-    const lang = systemLocale(prefs);
+    const lang = detailLocale(prefs);
     const hasAt = Number.isFinite(at) && at > 0;
     const timePart = hasAt
       ? (lang.startsWith('zh') ? '上次更新 ' : 'Last updated ') + new Date(at).toLocaleTimeString(lang, { hour12: false })
@@ -494,13 +526,14 @@ export function createPresentation() {
     };
   }
 
-  function formatReset(isoStr, prefs = {}, now = Date.now()) {
+  function formatReset(isoStr, prefs = {}, now = Date.now(), langOverride = null) {
     if (!isoStr) return '';
     const target = new Date(isoStr);
     const targetMs = target.getTime();
     if (!Number.isFinite(targetMs)) return '';
     const diffMs = targetMs - now;
-    const t = dictionaries[systemLocale(prefs)] || dictionaries['zh-CN'];
+    const lang = langOverride && dictionaries[langOverride] ? langOverride : systemLocale(prefs);
+    const t = dictionaries[lang] || dictionaries['zh-CN'];
     if (diffMs <= 0) return t.soon;
     const fmt = appearance(prefs).resetFormat;
     if (fmt === 'clock24') {
@@ -527,7 +560,7 @@ export function createPresentation() {
     return Math.max(1, m) + 'm';
   }
 
-  function quotaView(groups = [], prefs = {}, t = dictionaries['zh-CN'], now = Date.now(), dailyWeeklyBurn = {}) {
+  function quotaView(groups = [], prefs = {}, t = dictionaries['zh-CN'], now = Date.now(), dailyWeeklyBurn = {}, langOverride = null) {
     if (!Array.isArray(groups) || groups.length === 0) return [];
     const windowOrder = { '5h': 0, weekly: 1 };
     const { weeklyDailyBurnPct } = quotaThresholds(prefs);
@@ -556,7 +589,7 @@ export function createPresentation() {
         const label = formatBucketLabel(b, t);
         const labelKey = b.window === 'weekly' ? 'weekly' : b.window === '5h' ? 'fiveHours' : '';
         const resetTime = typeof b.resetTime === 'string' ? b.resetTime : '';
-        const resetShort = formatReset(resetTime, prefs, now);
+        const resetShort = formatReset(resetTime, prefs, now, langOverride);
         const clamped = Math.max(0, Math.min(1, Number(b.remainingFraction || 0)));
         const pctLeft = Math.round(clamped * 100);
         const isWeekly = b.window === 'weekly';
@@ -648,7 +681,7 @@ export function createPresentation() {
     return { transparency, opacity, dark, bg, blur, fg, border };
   }
 
-  function apply(root, prefs = {}) {
+  function apply(root, prefs = {}, opts = {}) {
     const visual = appearance(prefs);
     for (const [key, value] of Object.entries(visual)) root.dataset[key] = value;
     const surface = panelSurface(prefs, root);
@@ -668,7 +701,7 @@ export function createPresentation() {
       root.style.setProperty(key, scale[index] + 'px');
     }
     root.dataset.highlightActiveModel = prefs.highlightActiveModel === true ? 'true' : 'false';
-    const language = systemLocale(prefs);
+    const language = opts?.language && dictionaries[opts.language] ? opts.language : systemLocale(prefs);
     root.dataset.language = language;
     const t = dictionaries[language] || dictionaries['zh-CN'];
     const settingsLanguage = dictionaries[prefs.settingsLanguage] ? prefs.settingsLanguage : 'zh-CN';
@@ -683,15 +716,43 @@ export function createPresentation() {
     return t;
   }
 
+  function formatTokens(value, lang = 'en') {
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
+    const n = Math.max(0, Number(value));
+    if (String(lang || '').startsWith('zh')) {
+      const unitWan = lang === 'zh-TW' ? '萬' : '万';
+      const unitYi = lang === 'zh-TW' ? '億' : '亿';
+      if (n < 10_000) return String(Math.round(n));
+      const w = Math.round(n / 1_000) / 10;
+      if (w < 100) return (Number.isInteger(w) ? String(w) : w.toFixed(1)) + unitWan;
+      const wInt = Math.round(n / 10_000);
+      if (wInt < 10_000) return wInt + unitWan;
+      const y = Math.round(n / 10_000_000) / 10;
+      if (y < 100) return (Number.isInteger(y) ? String(y) : y.toFixed(1)) + unitYi;
+      return Math.round(n / 100_000_000) + unitYi;
+    }
+    if (n < 1_000) return String(Math.round(n));
+    const k = Math.round(n / 100) / 10;
+    if (k < 100) return k.toFixed(1) + 'K';
+    const kInt = Math.round(n / 1_000);
+    if (kInt < 1_000) return kInt + 'K';
+    const m = Math.round(n / 100_000) / 10;
+    if (m < 100) return m.toFixed(1) + 'M';
+    const mInt = Math.round(n / 1_000_000);
+    if (mInt < 1_000) return mInt + 'M';
+    const b = Math.round(n / 100_000_000) / 10;
+    return b >= 100 ? Math.round(n / 1_000_000_000) + 'B' : b.toFixed(1) + 'B';
+  }
+
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   return {
-    version: 206,
-    dictionaries, locale, systemLocale, apply, appearance, panelSurface, resolveFontStack,
-    formatReset, escapeHtml, quotaTooltip, applyQuotaTooltips, quotaThresholds, quotaColors,
+    version: 216,
+    dictionaries, locale, systemLocale, detailLocale, apply, appearance, panelSurface, resolveFontStack,
+    formatReset, formatTokens, escapeHtml, quotaTooltip, applyQuotaTooltips, quotaThresholds, quotaColors,
     hexToRgb, quotaTone, quotaBucketTone, toneColor, toneRgb, quotaColor, quotaRgb, makeRingSvg,
     formatGroupTitle, formatBucketLabel, activeGroupColor, quotaView, quotaStaleNote,
   };
 }
 
-export const getPresentationScript = () => `if (globalThis.__agyCapsulePresentation?.version !== 206) globalThis.__agyCapsulePresentation = (${createPresentation.toString()})();`;
+export const getPresentationScript = () => `if (globalThis.__agyCapsulePresentation?.version !== 216) globalThis.__agyCapsulePresentation = (${createPresentation.toString()})();`;
