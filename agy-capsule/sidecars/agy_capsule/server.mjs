@@ -43,7 +43,7 @@ function resolveProductRoots(dataDir) {
 
 const productRoots = resolveProductRoots(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR);
 
-const NO_QUOTA = { quotaGroups: [], dailyWeeklyBurn: {}, cloudPaygo: false, hideQuota: false, quotaPaused: false, quotaStaleAt: null, geminiResets: null };
+const NO_QUOTA = { quotaGroups: [], dailyWeeklyBurn: {}, cloudPaygo: false, hideQuota: false, quotaPaused: false, quotaStale: false, quotaStaleAt: null, quotaUpdatedAt: null, geminiResets: null };
 let cachedQuota = null;
 let cachedQuotaSig = '';
 let lastQuotaSuccessAt = 0;
@@ -168,7 +168,9 @@ function buildQuotaPayload(prefs = settingsStore.read(), surface = 'deck') {
       cloudPaygo: false,
       hideQuota: false,
       quotaPaused: state.paused,
+      quotaStale: Boolean(stale),
       quotaStaleAt: stale && lastQuotaSuccessAt > 0 ? lastQuotaSuccessAt : null,
+      quotaUpdatedAt: lastQuotaSuccessAt > 0 ? lastQuotaSuccessAt : null,
       geminiResets,
     };
   }
@@ -179,7 +181,9 @@ function buildQuotaPayload(prefs = settingsStore.read(), surface = 'deck') {
     cloudPaygo: cachedQuota.cloudPaygo,
     hideQuota: cachedQuota.hideQuota,
     quotaPaused: state.paused,
+    quotaStale: Boolean(stale),
     quotaStaleAt: stale && lastQuotaSuccessAt > 0 ? lastQuotaSuccessAt : null,
+    quotaUpdatedAt: lastQuotaSuccessAt > 0 ? lastQuotaSuccessAt : null,
     geminiResets,
   };
 }

@@ -2,7 +2,7 @@ import { DEFAULT_SETTINGS } from './settings.mjs';
 import { getPresentationScript } from './ui.mjs';
 import { resetHeader } from './gemini_resets.mjs';
 
-export const PANEL_VERSION = 205;
+export const PANEL_VERSION = 206;
 
 export function createSidebarHtml() {
   const presentationBootstrap = getPresentationScript();
@@ -565,7 +565,7 @@ export function createSidebarHtml() {
 
     // 上次更新时间 / 暂停状态
     const staleEl = document.getElementById('stale-note');
-    staleEl.textContent = P.quotaStaleNote(latest.quotaStaleAt, prefs, latest.quotaPaused === true);
+    staleEl.textContent = P.quotaStaleNote(latest.quotaUpdatedAt || latest.quotaStaleAt, prefs, latest.quotaPaused === true);
 
     // Gemini Resets 动态区
     const feedEl = document.getElementById('reset-feed');

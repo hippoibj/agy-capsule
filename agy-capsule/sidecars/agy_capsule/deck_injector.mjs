@@ -108,7 +108,9 @@ export function toView(d) {
     title, rawName, modelsInGroup, poolKind, q5h, qWk, frac5h, fracWk, reset5h, resetWk, tone5h, toneWk, dailyBurnWk, dailyBurnCriticalWk,
   }));
   const useBar = appearance(d.prefs).quotaIndicator !== 'ring';
-  const staleNote = quotaStaleNote(d.quotaStaleAt, d.prefs, d.quotaPaused === true);
+  const updatedAt = d.quotaUpdatedAt || d.quotaStaleAt || null;
+  const staleNote = quotaStaleNote(updatedAt, d.prefs, d.quotaPaused === true);
+  const isStale = d.quotaStale === true || d.quotaPaused === true || Boolean(d.quotaStaleAt);
 
   let quotaHtml = '<div class="dk-panel-content">';
   quotaHtml += '<div class="dk-pop-head">';
@@ -145,6 +147,7 @@ export function toView(d) {
     hideQuota: d.hideQuota === true,
     quotaSummaryGroups,
     staleNote,
+    isStale,
     quotaHtml,
     instanceTs: INSTANCE_TS,
   };
@@ -797,15 +800,16 @@ export function pageMount(d, options = null) {
   const quotaPill = grpQuota.querySelector('.dk-pill');
   const btnRefresh = root.querySelector('[data-el="btnRefresh"]');
   quotaPill.setAttribute('aria-label', [labels.quota, d.staleNote].filter(Boolean).join(' · '));
-  quotaPill.toggleAttribute('data-stale', Boolean(d.staleNote));
-  btnRefresh.title = labels.refreshNow || 'Refresh quota';
+  quotaPill.toggleAttribute('data-stale', d.isStale === true);
+  const refreshTip = [labels.refreshNow || 'Refresh quota', d.staleNote].filter(Boolean).join(' · ');
+  btnRefresh.title = refreshTip;
   btnRefresh.setAttribute('aria-label', labels.refreshNow || 'Refresh quota');
 
   const quotaPop = popRoot?.querySelector('[data-el="quotaPop"]');
   if (quotaPop && quotaPop.innerHTML !== d.quotaHtml) {
     quotaPop.innerHTML = d.quotaHtml;
     const popRefresh = quotaPop.querySelector('[data-action="refresh"]');
-    if (popRefresh) popRefresh.title = labels.refreshNow || 'Refresh quota';
+    if (popRefresh) popRefresh.title = refreshTip;
     presentation.applyQuotaTooltips(quotaPop, labels);
     root._positionPop?.();
   }
@@ -1012,7 +1016,7 @@ function installRuntime(owner, hash) {
   let activityTimer = null;
   const mainHosts = new Map();
 
-  const isPageActive = () => !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus());
+  const isPageActive = () => !document.hidden;
 
   const notifyActivityChange = () => {
     if (disposed) return;
@@ -1024,7 +1028,6 @@ function installRuntime(owner, hash) {
     }, 80);
   };
   window.addEventListener('focus', notifyActivityChange);
-  window.addEventListener('blur', notifyActivityChange);
   document.addEventListener('visibilitychange', notifyActivityChange);
 
   const triggerManualQuotaRefresh = () => {
@@ -1120,7 +1123,6 @@ function installRuntime(owner, hash) {
       clearTimeout(activityTimer);
       clearInterval(countdownTimer);
       window.removeEventListener('focus', notifyActivityChange);
-      window.removeEventListener('blur', notifyActivityChange);
       document.removeEventListener('visibilitychange', notifyActivityChange);
       observer?.disconnect();
       if (window.__agyCapsuleQuotaManualRefresh === triggerManualQuotaRefresh) {
@@ -1227,6 +1229,7 @@ export function startDeckInjector(inspect, options = {}) {
   let lastErr = '';
   let stopped = false;
   let busy = false;
+  let pendingTick = false;
   let cdpState = 'unknown';
   let discovery = 'unknown', noAnchorSince = null, failedRounds = 0;
   const now = options.now || Date.now;
@@ -1351,6 +1354,7 @@ export function startDeckInjector(inspect, options = {}) {
   const stop = async () => {
     if (stopped) return;
     stopped = true;
+    pendingTick = false;
     clearInterval(timer);
     await Promise.all([...sockets].map(async ([id, entry]) => {
       try { await evaluate(entry, entry.context, `globalThis.__agyCapsuleDeck?.owner===${owner}&&globalThis.__agyCapsuleDeck.dispose()`); }
@@ -1364,7 +1368,11 @@ export function startDeckInjector(inspect, options = {}) {
   };
 
   const tick = async () => {
-    if (busy || stopped) return;
+    if (stopped) return;
+    if (busy) {
+      pendingTick = true;
+      return;
+    }
     busy = true;
     try {
       const list = await pages();
@@ -1425,6 +1433,10 @@ export function startDeckInjector(inspect, options = {}) {
       options.onActivityState?.(anyPageActive);
     } finally {
       busy = false;
+      if (pendingTick && !stopped) {
+        pendingTick = false;
+        queueMicrotask(() => { void tick(); });
+      }
     }
   };
 

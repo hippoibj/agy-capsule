@@ -27,7 +27,7 @@ export function createPresentation() {
       showQuotaCapsule: 'Footer quota capsule',
       showQuotaSidebar: 'Sidebar quota view',
       quotaRefreshInterval: 'Refresh interval (sec)',
-      quotaRefreshIntervalTip: 'Foreground polls while focused (10–3600s); background polls while unfocused (0 = pause, or 10–3600s).',
+      quotaRefreshIntervalTip: 'Foreground polls while the window is visible (10–3600s); background polls while minimized or hidden (0 = pause, or 10–3600s).',
       quotaRefreshFgLabel: 'FG',
       quotaRefreshBgLabel: 'BG',
       showCountdownInFooter: 'Reset countdown in footer',
@@ -133,7 +133,7 @@ export function createPresentation() {
       showQuotaCapsule: '底栏显示额度胶囊',
       showQuotaSidebar: '侧栏显示额度',
       quotaRefreshInterval: '额度刷新间隔（秒）',
-      quotaRefreshIntervalTip: '窗口前台获焦时按前台间隔拉取（10–3600 秒）；后台失焦时按后台间隔拉取（0 = 暂停，或 10–3600 秒）。',
+      quotaRefreshIntervalTip: '窗口可见时按前台间隔拉取（10–3600 秒）；窗口最小化或隐藏时按后台间隔拉取（0 = 暂停，或 10–3600 秒）。',
       quotaRefreshFgLabel: '前台',
       quotaRefreshBgLabel: '后台',
       showCountdownInFooter: '底栏显示重置倒计时',
@@ -239,7 +239,7 @@ export function createPresentation() {
       showQuotaCapsule: '底欄顯示額度膠囊',
       showQuotaSidebar: '側欄顯示額度',
       quotaRefreshInterval: '額度重新整理間隔（秒）',
-      quotaRefreshIntervalTip: '視窗前景聚焦時按前景間隔拉取（10–3600 秒）；背景失焦時按背景間隔拉取（0 = 暫停，或 10–3600 秒）。',
+      quotaRefreshIntervalTip: '視窗可見時按前景間隔拉取（10–3600 秒）；視窗最小化或隱藏時按背景間隔拉取（0 = 暫停，或 10–3600 秒）。',
       quotaRefreshFgLabel: '前景',
       quotaRefreshBgLabel: '背景',
       showCountdownInFooter: '底欄顯示重設倒數',
@@ -686,7 +686,7 @@ export function createPresentation() {
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   return {
-    version: 205,
+    version: 206,
     dictionaries, locale, systemLocale, apply, appearance, panelSurface, resolveFontStack,
     formatReset, escapeHtml, quotaTooltip, applyQuotaTooltips, quotaThresholds, quotaColors,
     hexToRgb, quotaTone, quotaBucketTone, toneColor, toneRgb, quotaColor, quotaRgb, makeRingSvg,
@@ -694,4 +694,4 @@ export function createPresentation() {
   };
 }
 
-export const getPresentationScript = () => `if (globalThis.__agyCapsulePresentation?.version !== 205) globalThis.__agyCapsulePresentation = (${createPresentation.toString()})();`;
+export const getPresentationScript = () => `if (globalThis.__agyCapsulePresentation?.version !== 206) globalThis.__agyCapsulePresentation = (${createPresentation.toString()})();`;
