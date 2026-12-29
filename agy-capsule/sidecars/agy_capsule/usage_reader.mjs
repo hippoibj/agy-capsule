@@ -7,9 +7,18 @@ const MIN_USAGE_EPOCH_S = 1577836800; // 2020-01-01T00:00:00Z
 const isValidEpochSec = value => Number.isSafeInteger(value) && value >= MIN_USAGE_EPOCH_S && value < 4e9;
 
 function readVarint(buf, offset) {
-  let val = 0n;
-  let shift = 0n;
   let i = offset;
+  let fast = 0;
+  let shiftNum = 0;
+  const fastLimit = Math.min(buf.length, offset + 4);
+  while (i < fastLimit) {
+    const b = buf[i++];
+    fast |= (b & 0x7f) << shiftNum;
+    if ((b & 0x80) === 0) return [fast, i];
+    shiftNum += 7;
+  }
+  let val = BigInt(fast);
+  let shift = BigInt(shiftNum);
   while (i < buf.length && i - offset < 10) {
     const b = buf[i++];
     if (i - offset === 10 && b > 1) throw new RangeError('Invalid 64-bit protobuf varint');
@@ -113,11 +122,17 @@ export function readConversationUsage(dbPath, { immutable = true } = {}) {
   try {
     if (!useImmutable) db.exec('PRAGMA busy_timeout = 150');
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gen_metadata'").get()) return [];
-    const hasSteps = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").get());
+    let stepsChecked = false;
     let stepRow = null;
-    const stepMetadata = hasSteps
-      ? index => (stepRow ??= db.prepare('SELECT metadata FROM steps WHERE idx = ?')).get(index)?.metadata
-      : () => undefined;
+    const stepMetadata = index => {
+      if (!stepsChecked) {
+        stepsChecked = true;
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'").get()) {
+          stepRow = db.prepare('SELECT metadata FROM steps WHERE idx = ?');
+        }
+      }
+      return stepRow ? stepRow.get(index)?.metadata : undefined;
+    };
     return db.prepare('SELECT data FROM gen_metadata ORDER BY idx ASC').all()
       .map(row => parseUsageRow(row.data, stepMetadata))
       .filter(Boolean);

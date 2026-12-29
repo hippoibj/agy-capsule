@@ -2,7 +2,7 @@ import { DEFAULT_SETTINGS } from './settings.mjs';
 import { getPresentationScript } from './ui.mjs';
 import { resetHeader } from './gemini_resets.mjs';
 
-export const PANEL_VERSION = 216;
+export const PANEL_VERSION = 218;
 
 export function createSidebarHtml() {
   const presentationBootstrap = getPresentationScript();
@@ -500,6 +500,8 @@ export function createSidebarHtml() {
   let prefs = { ...DEFAULT_PREFS };
   let latest = null;
   let pollTimer = null;
+  let fastRetryTimer = null;
+  let fastRetryCount = 0;
 
   const isVisible = () => !document.hidden && window.innerWidth > 0 && window.innerHeight > 0;
 
@@ -644,6 +646,13 @@ export function createSidebarHtml() {
     } catch {}
   }
 
+  function clearFastRetry() {
+    if (fastRetryTimer) {
+      clearTimeout(fastRetryTimer);
+      fastRetryTimer = null;
+    }
+  }
+
   async function poll() {
     if (!isVisible()) return;
     try {
@@ -656,6 +665,19 @@ export function createSidebarHtml() {
       if (data.prefs) prefs = { ...DEFAULT_PREFS, ...data.prefs };
       syncSettingsUi();
       renderQuota();
+      const waitingQuota = !data.cloudPaygo && !data.quotaPaused && (!data.quotaGroups || data.quotaGroups.length === 0);
+      if (waitingQuota && fastRetryCount < 5) {
+        if (!fastRetryTimer) {
+          fastRetryCount += 1;
+          fastRetryTimer = setTimeout(() => {
+            fastRetryTimer = null;
+            void poll();
+          }, 800);
+        }
+      } else {
+        clearFastRetry();
+        if (!waitingQuota) fastRetryCount = 0;
+      }
     } catch {}
   }
 

@@ -60,6 +60,7 @@ export function createUsageArchive(
   filePath = join(homedir(), '.gemini', 'config', 'agy-capsule', 'usage_archive.json'),
 ) {
   let state = null;
+  const seenJsonCache = new Map();
 
   function load() {
     if (state) return state;
@@ -71,10 +72,15 @@ export function createUsageArchive(
           seenFiles: cleanFileMap(raw.seenFiles),
           archivedFiles: cleanFileMap(raw.archivedFiles),
         };
+        seenJsonCache.clear();
+        for (const [name, entry] of Object.entries(state.seenFiles)) {
+          seenJsonCache.set(name, JSON.stringify(entry));
+        }
         return state;
       }
     } catch {}
     state = { version: 1, seenFiles: {}, archivedFiles: {} };
+    seenJsonCache.clear();
     return state;
   }
 
@@ -101,14 +107,20 @@ export function createUsageArchive(
       if (!hasAnyRequests(normalized)) {
         if (name in cur.seenFiles) {
           delete cur.seenFiles[name];
+          seenJsonCache.delete(name);
           dirty = true;
         }
         continue;
       }
-      const prevJson = name in cur.seenFiles ? JSON.stringify(cur.seenFiles[name]) : '';
+      let prevJson = seenJsonCache.get(name);
+      if (prevJson === undefined && name in cur.seenFiles) {
+        prevJson = JSON.stringify(cur.seenFiles[name]);
+        seenJsonCache.set(name, prevJson);
+      }
       const nextJson = JSON.stringify(normalized);
       if (prevJson !== nextJson) {
         cur.seenFiles[name] = normalized;
+        seenJsonCache.set(name, nextJson);
         dirty = true;
       }
     }
@@ -119,6 +131,7 @@ export function createUsageArchive(
         const entry = cleanFileEntry(cur.seenFiles[name]);
         if (hasAnyRequests(entry)) cur.archivedFiles[name] = entry;
         delete cur.seenFiles[name];
+        seenJsonCache.delete(name);
         dirty = true;
       }
     }
@@ -126,13 +139,9 @@ export function createUsageArchive(
     if (dirty) save();
   }
 
-  function merge(liveTotals) {
-    const cur = load();
-    const archivedEntries = Object.values(cur.archivedFiles);
-    if (archivedEntries.length === 0) return liveTotals;
-
+  function mergeEntries(baseTotals, entries) {
     const days = new Map();
-    const undated = cleanBucket(liveTotals?.undated);
+    const undated = cleanBucket(baseTotals?.undated);
 
     const ensureModel = (date, name) => {
       let day = days.get(date);
@@ -142,7 +151,7 @@ export function createUsageArchive(
       return { day, model };
     };
 
-    for (const d of liveTotals?.days || []) {
+    for (const d of baseTotals?.days || []) {
       if (!d?.date) continue;
       for (const m of d.models || []) {
         const b = cleanBucket(m);
@@ -153,7 +162,7 @@ export function createUsageArchive(
       }
     }
 
-    for (const entry of archivedEntries) {
+    for (const entry of entries) {
       addInto(undated, entry.undated);
       for (const [date, models] of Object.entries(entry.days || {})) {
         for (const [name, rawBucket] of Object.entries(models || {})) {
@@ -176,5 +185,21 @@ export function createUsageArchive(
     };
   }
 
-  return { load, sync, merge };
+  function merge(liveTotals) {
+    const cur = load();
+    const archivedEntries = Object.values(cur.archivedFiles);
+    if (archivedEntries.length === 0) return liveTotals;
+    return mergeEntries(liveTotals, archivedEntries);
+  }
+
+  function snapshot() {
+    const cur = load();
+    const allEntries = [...Object.values(cur.seenFiles), ...Object.values(cur.archivedFiles)];
+    if (allEntries.length === 0) return null;
+    const merged = mergeEntries(null, allEntries);
+    if (merged.days.length === 0 && merged.undated.requests === 0) return null;
+    return { ...merged, unread: 0 };
+  }
+
+  return { load, sync, merge, snapshot };
 }

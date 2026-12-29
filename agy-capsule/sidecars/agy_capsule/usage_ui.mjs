@@ -34,7 +34,7 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
       usagePrevYear: '上一年', usageNextYear: '下一年', usageJumpLatest: '回到最新', usageHasData: '有用量',
       usageWeekdays: ['一', '二', '三', '四', '五', '六', '日'],
       usageWeekShare: '占当周 {pct}%',
-      usageDailyWeeklyBurn: '{pool} 日/周',
+      usageDailyWeeklyBurn: '{pool} 日内周占比',
     },
     'zh-TW': {
       usageActivity: 'Token 活動',
@@ -51,7 +51,7 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
       usagePrevYear: '上一年', usageNextYear: '下一年', usageJumpLatest: '回到最新', usageHasData: '有用量',
       usageWeekdays: ['一', '二', '三', '四', '五', '六', '日'],
       usageWeekShare: '佔當週 {pct}%',
-      usageDailyWeeklyBurn: '{pool} 日/週',
+      usageDailyWeeklyBurn: '{pool} 日內週佔比',
     },
   };
   const WEEKS = 53;
@@ -132,23 +132,23 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
       const days = Array.from({ length: 7 }, (_, offset) => {
         const date = addDays(from, offset);
         const day = byDate.get(date);
-        const inRange = date >= minDate && date <= today;
+        const isFuture = date > today;
         return {
           from: date, to: date,
-          tokens: inRange ? tokensOf(day) : 0,
-          requests: inRange ? (day?.requests || 0) : 0,
-          uncached: inRange ? (day?.uncached || 0) : 0,
-          cacheRead: inRange ? (day?.cacheRead || 0) : 0,
-          cacheWrite: inRange ? (day?.cacheWrite || 0) : 0,
-          output: inRange ? (day?.output || 0) : 0,
-          future: !inRange,
-          monthStart: inRange && date.endsWith('-01'),
+          tokens: isFuture ? 0 : tokensOf(day),
+          requests: isFuture ? 0 : (day?.requests || 0),
+          uncached: isFuture ? 0 : (day?.uncached || 0),
+          cacheRead: isFuture ? 0 : (day?.cacheRead || 0),
+          cacheWrite: isFuture ? 0 : (day?.cacheWrite || 0),
+          output: isFuture ? 0 : (day?.output || 0),
+          future: isFuture,
+          monthStart: !isFuture && date.endsWith('-01'),
         };
       });
       const sum = key => days.reduce((total, day) => total + day[key], 0);
       const cells = scale === 'week'
         ? [{
-          from: from < minDate ? minDate : from,
+          from,
           to: addDays(from, 6) > today ? today : addDays(from, 6),
           tokens: sum('tokens'), requests: sum('requests'),
           uncached: sum('uncached'), cacheRead: sum('cacheRead'), cacheWrite: sum('cacheWrite'), output: sum('output'),
@@ -158,7 +158,7 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
         : days;
       for (const cell of cells) max = Math.max(max, cell.tokens);
       const firstOfMonth = days.find(d => d.monthStart);
-      const firstVisible = days.find(d => !d.future);
+      const firstVisible = days.find(d => d.from >= minDate && !d.future);
       const month = firstOfMonth ? firstOfMonth.from.slice(0, 7) : (week === 0 && firstVisible ? firstVisible.from.slice(0, 7) : '');
       columns.push({ month, cells });
     }
@@ -194,7 +194,8 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
     const cellTip = item => (item.tokens
       ? { title: span(item), meta: requestsText(item.requests, t), total: `${formatTokens(item.tokens, language)} tokens`, groups: [breakdownRows(item, t, language)] }
       : { prose: span(item) });
-    const cell = item => (item.future ? '<i class="usage-cell" data-future></i>'
+    const cell = item => (item.future
+      ? `<i class="usage-cell" data-level="0" data-future="true"${tipAttr({ prose: item.from })}></i>`
       : `<i class="usage-cell" data-level="${item.level}"${item.monthStart ? ' data-month-start="true"' : ''}${tipAttr(cellTip(item))}></i>`);
     const since = [totals.since && t.usageSince.replace('{date}', totals.since), requestsText(totals.requests, t)].filter(Boolean).join(' · ');
     return head

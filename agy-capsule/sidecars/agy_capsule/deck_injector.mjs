@@ -227,7 +227,21 @@ export function mountContextBadge(footerLeft, view, primary, d, existingHost = n
     return existingHost;
   }
   const presentation = globalThis.__agyCapsulePresentation;
-  const { container, placement, anchor } = findContextMountTarget(footerLeft);
+  const cachedPlacement = existingHost?._ctxPlacement;
+  const cachedContainer = existingHost?._ctxContainer;
+  const cachedAnchor = existingHost?._ctxAnchor;
+  const footer = footerLeft?.parentElement;
+  const canReuseTarget = Boolean(
+    existingHost
+    && existingHost.dataset.instanceTs === String(d.instanceTs)
+    && cachedPlacement
+    && cachedContainer?.isConnected
+    && (!footer || footer.contains(cachedContainer))
+    && (cachedPlacement !== 'after-anchor' || (cachedAnchor?.isConnected && cachedAnchor.parentElement === cachedContainer))
+  );
+  const { container, placement, anchor } = canReuseTarget
+    ? { container: cachedContainer, placement: cachedPlacement, anchor: cachedAnchor || null }
+    : findContextMountTarget(footerLeft);
   if (!container) return existingHost;
 
   let ctxHost = existingHost;
@@ -316,6 +330,9 @@ export function mountContextBadge(footerLeft, view, primary, d, existingHost = n
     shadow = ctxHost.shadowRoot;
   }
 
+  ctxHost._ctxContainer = container;
+  ctxHost._ctxPlacement = placement;
+  ctxHost._ctxAnchor = anchor || null;
   if (placement === 'inside-btn') {
     if (ctxHost._mergedBtn && ctxHost._mergedBtn !== container) {
       ctxHost._mergedBtn.classList?.remove('dk-native-ctx-merged');
@@ -931,7 +948,6 @@ export function pageMount(d, options = null) {
         #deck-pop-root .usage-cell[data-level="2"] { background: color-mix(in srgb, #388bfd 54%, transparent); }
         #deck-pop-root .usage-cell[data-level="3"] { background: color-mix(in srgb, #388bfd 76%, transparent); }
         #deck-pop-root .usage-cell[data-level="4"] { background: #388bfd; }
-        #deck-pop-root .usage-cell[data-future] { visibility: hidden; }
         @container usage (width < 580px) { #deck-pop-root .usage-heat-col:nth-last-child(n+40) { display: none; } }
         @container usage (width < 440px) { #deck-pop-root .usage-heat-col:nth-last-child(n+27) { display: none; } }
         @container usage (width < 310px) { #deck-pop-root .usage-heat-col:nth-last-child(n+24) { display: none; } }
@@ -1222,7 +1238,7 @@ export function pageMount(d, options = null) {
     const usageUi = createUsagePresentation(presentation.formatTokens, presentation.escapeHtml);
     const usageState = root._usageState = {
       ui: usageUi, scale: 'day', period: 'day', anchor: null, calendarOpen: false, calendarCursor: null,
-      keys: { activity: '', models: '' }, tipTarget: null, data: null, dailyWeeklyHistory: null, prefs: null, language: 'zh-CN',
+      keys: { activity: null, models: null }, tipTarget: null, data: null, dailyWeeklyHistory: null, prefs: null, language: 'zh-CN',
     };
 
     const hideUsageTip = () => {
@@ -1320,25 +1336,44 @@ export function pageMount(d, options = null) {
     };
     root._positionPop = positionPop;
 
-    const renderUsagePanels = () => {
+    const isPopVisible = () => popRoot.classList.contains('open') || popRoot.classList.contains('pinned');
+    const sameUsageKey = (prev, next) => Boolean(prev)
+      && prev.data === next.data
+      && prev.history === next.history
+      && prev.today === next.today
+      && prev.language === next.language
+      && prev.scale === next.scale
+      && prev.period === next.period
+      && prev.anchor === next.anchor
+      && prev.calendarOpen === next.calendarOpen
+      && prev.showUnread === next.showUnread;
+
+    const renderUsagePanels = (force = false) => {
+      if (!force && !isPopVisible()) return;
       const showActivity = usageState.prefs?.showUsageActivity !== false;
       const showModels = usageState.prefs?.showModelUsage !== false;
       const cols = 1 + (showActivity ? 1 : 0) + (showModels ? 1 : 0);
       pop.dataset.cols = String(cols);
       if (!showModels) closeUsageCal(false);
-      const common = { today: usageUi.localDay(Date.now()), language: usageState.language };
+      const today = usageUi.localDay(Date.now());
+      const language = usageState.language;
+      const common = { today, language };
+      const showUnread = !showActivity;
       const views = {
         activity: { ...common, scale: usageState.scale },
-        models: { ...common, period: usageState.period, anchor: usageState.anchor, calendarOpen: usageState.calendarOpen, showUnread: !showActivity, dailyWeeklyHistory: usageState.dailyWeeklyHistory },
+        models: { ...common, period: usageState.period, anchor: usageState.anchor, calendarOpen: usageState.calendarOpen, showUnread, dailyWeeklyHistory: usageState.dailyWeeklyHistory },
+      };
+      const keys = {
+        activity: { data: usageState.data, history: null, today, language, scale: usageState.scale, period: '', anchor: null, calendarOpen: false, showUnread: false },
+        models: { data: usageState.data, history: usageState.dailyWeeklyHistory, today, language, scale: '', period: usageState.period, anchor: usageState.anchor, calendarOpen: usageState.calendarOpen, showUnread },
       };
       for (const [name, enabled] of [['activity', showActivity], ['models', showModels]]) {
         const block = pop.querySelector(`[data-usage-block="${name}"]`);
         if (!block) continue;
         if (block.hidden === enabled) block.hidden = !enabled;
         if (!enabled) continue;
-        const key = JSON.stringify([usageState.data, views[name]]);
-        if (key === usageState.keys[name]) continue;
-        usageState.keys[name] = key;
+        if (sameUsageKey(usageState.keys[name], keys[name])) continue;
+        usageState.keys[name] = keys[name];
         hideUsageTip();
         block.innerHTML = name === 'activity'
           ? usageUi.activityHtml(usageState.data, views.activity)
@@ -1348,6 +1383,21 @@ export function pageMount(d, options = null) {
       positionPop();
     };
     root._renderUsagePanels = renderUsagePanels;
+
+    const flushPopContent = () => {
+      const quotaCol = popRoot.querySelector('[data-el="quotaCol"]');
+      if (quotaCol && root._popQuotaDirty && root._popQuotaHtml !== undefined) {
+        if (quotaCol.innerHTML !== root._popQuotaHtml) {
+          quotaCol.innerHTML = root._popQuotaHtml;
+          const popRefresh = quotaCol.querySelector('[data-action="refresh"]');
+          if (popRefresh) popRefresh.title = root._popRefreshTip || '';
+          if (root._popDetailLabels) presentation.applyQuotaTooltips(quotaCol, root._popDetailLabels);
+        }
+        root._popQuotaDirty = false;
+      }
+      renderUsagePanels(true);
+    };
+    root._flushPopContent = flushPopContent;
 
     const closePinned = () => {
       hideUsageTip();
@@ -1363,6 +1413,7 @@ export function pageMount(d, options = null) {
       grpQuota.classList.add('open');
       popRoot.classList.add('open');
       pill.setAttribute('aria-expanded', 'true');
+      flushPopContent();
       positionPop();
       root._refreshCountdowns?.();
     };
@@ -1400,6 +1451,7 @@ export function pageMount(d, options = null) {
       popRoot.classList.toggle('open', willPin);
       pill.setAttribute('aria-expanded', String(willPin));
       if (willPin) {
+        flushPopContent();
         positionPop();
         root._refreshCountdowns?.();
       }
@@ -1593,20 +1645,19 @@ export function pageMount(d, options = null) {
   btnRefresh.title = refreshTip;
   btnRefresh.setAttribute('aria-label', detailLabels.refreshNow || 'Refresh quota');
 
-  const quotaCol = popRoot?.querySelector('[data-el="quotaCol"]');
-  if (quotaCol && quotaCol.innerHTML !== d.quotaHtml) {
-    quotaCol.innerHTML = d.quotaHtml;
-    const popRefresh = quotaCol.querySelector('[data-action="refresh"]');
-    if (popRefresh) popRefresh.title = refreshTip;
-    presentation.applyQuotaTooltips(quotaCol, detailLabels);
-  }
+  root._popQuotaHtml = d.quotaHtml;
+  root._popRefreshTip = refreshTip;
+  root._popDetailLabels = detailLabels;
+  root._popQuotaDirty = true;
   const uState = root._usageState;
   if (uState) {
     uState.data = d.usageData ?? null;
     uState.dailyWeeklyHistory = d.dailyWeeklyHistory || null;
     uState.prefs = d.prefs || null;
     uState.language = detailLang;
-    root._renderUsagePanels?.();
+  }
+  if (popRoot && (popRoot.classList.contains('open') || popRoot.classList.contains('pinned'))) {
+    root._flushPopContent?.();
   }
 
   const setMeter = (elKey, pctText, frac, prefs, windowKind = '5h', dailyBurnPct = 0) => {
@@ -1680,6 +1731,7 @@ export function pageMount(d, options = null) {
     }
 
     refreshCountdowns();
+    root._lastModelText = mt;
     return mt;
   };
 
@@ -1743,7 +1795,9 @@ export function pageMount(d, options = null) {
     root._adjustingLayout = true;
     try {
       const footer = footerLeft.parentElement;
-      if (!footer || footer.getBoundingClientRect().width <= 0) return;
+      if (!footer) return;
+      const footerRect = footer.getBoundingClientRect();
+      if (footerRect.width <= 0) return;
       const visible = el => {
         const st = getComputedStyle(el);
         const r = el.getBoundingClientRect();
@@ -1762,17 +1816,20 @@ export function pageMount(d, options = null) {
         { classes: ['dk-hide-claude', 'dk-compact'], compress: 'hard' },
       ];
 
+      const leftRect = footerLeft.getBoundingClientRect();
       const rightControls = Array.from(footer.children).filter(el => {
         if (el === footerLeft || !visible(el)) return false;
         const rect = el.getBoundingClientRect();
-        const left = footerLeft.getBoundingClientRect();
-        return rect.bottom > left.top + 2 && rect.top < left.bottom - 2;
+        return rect.bottom > leftRect.top + 2 && rect.top < leftRect.bottom - 2;
       });
       const footerCs = getComputedStyle(footer);
-      const footerRightEdge = footer.getBoundingClientRect().right - (parseFloat(footerCs.paddingRight) || 0);
+      const footerRightEdge = footerRect.right - (parseFloat(footerCs.paddingRight) || 0);
       const rightLimit = rightControls.length > 0
         ? Math.min(...rightControls.map(el => el.getBoundingClientRect().left)) - 4
         : footerRightEdge;
+      const layoutSig = `${Math.round(footerRect.width)}|${Math.round(rightLimit)}|${root._lastModelText || ''}|${host.hidden ? 0 : 1}|${root.querySelector('[data-el="segClaude"]')?.hidden ? 0 : 1}`;
+      if (root._lastLayoutSig === layoutSig) return;
+      root._lastLayoutSig = layoutSig;
 
       for (const mode of modes) {
         for (const cls of modeClasses) root.classList.toggle(cls, mode.classes.includes(cls));
@@ -1811,9 +1868,20 @@ function installRuntime(owner, hash) {
   let disposed = false;
   let manualQuotaRefreshSeq = 0;
   let latestData = null;
+  let cachedView = null;
+  let cachedViewSource = null;
   let observerTimer = null;
   let activityTimer = null;
   const mainHosts = new Map();
+
+  const getView = () => {
+    if (!latestData) return null;
+    if (cachedViewSource !== latestData || !cachedView) {
+      cachedViewSource = latestData;
+      cachedView = toView(latestData);
+    }
+    return cachedView;
+  };
 
   const isPageActive = () => !document.hidden;
 
@@ -1858,24 +1926,49 @@ function installRuntime(owner, hash) {
         entry.primary = item.primary;
       }
       if (render && latestData) {
-        pageMount(toView(latestData), { footer: item.footer, view: item.view, primary: item.primary });
+        const viewData = getView();
+        if (viewData) pageMount(viewData, { footer: item.footer, view: item.view, primary: item.primary });
         entry.host = item.footer.querySelector(':scope > [data-agy-capsule-main]');
       }
     }
     return { panes: [...mainHosts.values()] };
   };
 
-  // 防抖监听 DOM 变化：切换对话/切换模型时即时刷新，不靠每秒轮询。
-  const scheduleObserverSync = () => {
+  // 防抖监听 DOM 变化：忽略插件自身节点变更；仅在新增输入框或模型文本变化时更新。
+  const isOwnNode = node => {
+    const el = node?.nodeType === 1 ? node : node?.parentElement;
+    return Boolean(el?.closest?.('[data-agy-capsule-main], [data-agy-capsule-pop], [data-agy-capsule-ctx]'));
+  };
+  const readModelText = (footerLeft, host) => {
+    let mt = '';
+    for (const child of footerLeft.children) {
+      if (child !== host && child.textContent) mt += ' ' + child.textContent.trim();
+    }
+    return mt.trim().toLowerCase();
+  };
+  const scheduleObserverSync = (mutations) => {
     if (disposed || observerTimer) return;
+    if (Array.isArray(mutations) && mutations.length > 0 && mutations.every(m => isOwnNode(m.target))) return;
     observerTimer = setTimeout(() => {
       observerTimer = null;
       if (disposed) return;
-      sync(true);
+      sync(false);
+      const viewData = getView();
       for (const entry of mainHosts.values()) {
-        const root = entry.host?.shadowRoot?.getElementById('deck-metrics-strip');
-        root?._applyModelQuota?.();
-        root?._scheduleLayout?.();
+        if (!entry.host || !entry.footer.contains(entry.host)) {
+          if (viewData) {
+            pageMount(viewData, { footer: entry.footer, view: entry.view, primary: entry.primary });
+            entry.host = entry.footer.querySelector(':scope > [data-agy-capsule-main]');
+          }
+          continue;
+        }
+        const root = entry.host.shadowRoot?.getElementById('deck-metrics-strip');
+        if (!root) continue;
+        const mt = readModelText(entry.footer, entry.host);
+        if (mt !== root._lastModelText) {
+          root._applyModelQuota?.();
+          root._scheduleLayout?.();
+        }
       }
     }, 200);
   };
@@ -1998,8 +2091,9 @@ function readDaemonHub(root, httpPort) {
   return null;
 }
 
-export function createComposerOriginResolver(productRoots = [], env = process.env, now = Date.now) {
+export function createComposerOriginResolver(productRoots = [], env = process.env, now = Date.now, options = {}) {
   let session;
+  const verify = typeof options?.verify === 'function' ? options.verify : null;
   return async function composerOrigin() {
     const address = env.ANTIGRAVITY_LS_ADDRESS, token = env.ANTIGRAVITY_CSRF_TOKEN;
     const match = /^(127\.0\.0\.1|localhost):([1-9]\d{0,4})$/.exec(address || '');
@@ -2019,15 +2113,21 @@ export function createComposerOriginResolver(productRoots = [], env = process.en
       if (session.verified) return session.origins;
       if (now() < session.retryAt) return null;
       try {
-        const res = await loopbackFetch('http://' + match[1] + ':' + match[2] + '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': token },
-          body: '{}',
-          redirect: 'error',
-          signal: AbortSignal.timeout(3000),
-        });
-        await res.body?.cancel();
-        if (res.ok) { session.verified = true; return session.origins; }
+        let ok = false;
+        if (verify) {
+          ok = Boolean(await verify(`${match[1]}:${match[2]}`, token));
+        } else {
+          const res = await loopbackFetch('http://' + match[1] + ':' + match[2] + '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': token },
+            body: '{}',
+            redirect: 'error',
+            signal: AbortSignal.timeout(3000),
+          });
+          await res.body?.cancel();
+          ok = res.ok;
+        }
+        if (ok) { session.verified = true; return session.origins; }
       } catch {}
       session.retryAt = now() + session.delay;
       session.delay = Math.min(60_000, session.delay * 2);
@@ -2056,13 +2156,26 @@ export function startDeckInjector(inspect, options = {}) {
   let cachedPages = [];
   let lastListAt = 0;
   let lastErr = '';
+  const RETRY_DELAYS_MS = [400, 800, 1500, INTERVAL_MS];
   let stopped = false;
   let busy = false;
   let pendingTick = false;
+  let nextTimer = null;
+  let retryAttempt = 0;
   let cdpState = 'unknown';
   let discovery = 'unknown', noAnchorSince = null, failedRounds = 0;
   const now = options.now || Date.now;
-  const composerOrigin = options.composerOrigin ?? createComposerOriginResolver(options.productRoots, options.env, now);
+  const composerOrigin = options.composerOrigin ?? createComposerOriginResolver(options.productRoots, options.env, now, { verify: options.verifyOrigin });
+
+  const scheduleTick = (delayMs = INTERVAL_MS) => {
+    if (stopped) return;
+    if (nextTimer) clearTimeout(nextTimer);
+    nextTimer = setTimeout(() => {
+      nextTimer = null;
+      void tick();
+    }, Math.max(0, delayMs));
+    nextTimer.unref?.();
+  };
 
   const logOnce = message => {
     if (lastErr !== message) { lastErr = message; console.error('[deck]', message); }
@@ -2109,6 +2222,7 @@ export function startDeckInjector(inspect, options = {}) {
           if (ctx.auxData?.isDefault && ctx.auxData.frameId === entry.frameId) {
             entry.context = ctx.origin === entry.origin ? ctx.uniqueId : null;
             entry.lastPayload = '';
+            if (entry.context) scheduleTick(30);
           }
         } else if (message.method === 'Runtime.executionContextsCleared' ||
                    (message.method === 'Runtime.executionContextDestroyed' && message.params.executionContextUniqueId === entry.context)) {
@@ -2126,12 +2240,19 @@ export function startDeckInjector(inspect, options = {}) {
     sockets.set(target.id, entry);
     const tree = await command(entry, 'Page.getFrameTree', {});
     entry.frameId = tree?.frameTree?.frame?.id;
-    if (!entry.frameId || !await command(entry, 'Runtime.enable', {})) {
+    if (!entry.frameId) {
       retire(entry, target.id);
       throw new Error('could not identify composer document');
     }
-    await command(entry, 'Runtime.addBinding', { name: '__agyCapsuleRefresh' });
-    await command(entry, 'Runtime.addBinding', { name: '__agyCapsuleActivity' });
+    const [enabled] = await Promise.all([
+      command(entry, 'Runtime.enable', {}),
+      command(entry, 'Runtime.addBinding', { name: '__agyCapsuleRefresh' }),
+      command(entry, 'Runtime.addBinding', { name: '__agyCapsuleActivity' }),
+    ]);
+    if (!enabled) {
+      retire(entry, target.id);
+      throw new Error('could not identify composer document');
+    }
     return entry;
   };
 
@@ -2184,7 +2305,7 @@ export function startDeckInjector(inspect, options = {}) {
     if (stopped) return;
     stopped = true;
     pendingTick = false;
-    clearInterval(timer);
+    if (nextTimer) { clearTimeout(nextTimer); nextTimer = null; }
     await Promise.all([...sockets].map(async ([id, entry]) => {
       try { await evaluate(entry, entry.context, `globalThis.__agyCapsuleDeck?.owner===${owner}&&globalThis.__agyCapsuleDeck.dispose()`); }
       finally { retire(entry, id); }
@@ -2203,29 +2324,30 @@ export function startDeckInjector(inspect, options = {}) {
       return;
     }
     busy = true;
+    let nextDelay = INTERVAL_MS;
     try {
       const list = await pages();
-      let noAnchor = 0, failed = 0, anyPageActive = false;
-      for (const target of list) {
-        if (stopped) break;
+      let noAnchor = 0, failed = 0, unloaded = 0, anyPageActive = false, superseded = false;
+      const results = await Promise.all(list.map(async target => {
+        if (stopped || superseded) return { kind: 'skipped' };
         try {
           const entry = sockets.get(target.id) || await connect(target);
           const context = entry.context;
           const run = expression => evaluate(entry, context, expression);
           let state = await run(`globalThis.__agyCapsuleDeck?.readState(${owner})??null`);
-          if (state === undefined || stopped) { failed++; continue; }
-          if (state === 'superseded') return await supersede();
+          if (state === undefined || stopped) return { kind: 'failed' };
+          if (state === 'superseded') { superseded = true; return { kind: 'superseded' }; }
           if (state?.owner !== owner || state.hash !== bundle.hash) {
             const installed = await run(bundle.code);
-            if (installed === 'superseded') return await supersede();
-            if (!installed || stopped) { failed++; continue; }
+            if (installed === 'superseded') { superseded = true; return { kind: 'superseded' }; }
+            if (!installed || stopped) return { kind: 'failed' };
             entry.lastPayload = '';
             state = await run(`globalThis.__agyCapsuleDeck?.readState(${owner})??null`);
           }
-          if (state === 'superseded') return await supersede();
-          if (state?.owner !== owner || !state.path) { failed++; continue; }
-          if (state.pageActive === true) anyPageActive = true;
-          if (state.pageActive && state.hasFooter) options.onResetActivity?.();
+          if (state === 'superseded') { superseded = true; return { kind: 'superseded' }; }
+          if (state?.owner !== owner || !state.path) return { kind: 'failed' };
+          const pageActive = state.pageActive === true;
+          if (pageActive && state.hasFooter) options.onResetActivity?.();
 
           const refreshSeq = Number(state.manualQuotaRefreshSeq) || 0;
           if (refreshSeq > (entry.lastManualQuotaRefreshSeq || 0)) {
@@ -2233,31 +2355,48 @@ export function startDeckInjector(inspect, options = {}) {
             try { options.onManualQuotaRefresh?.(); } catch {}
           }
 
-          if (!state.hasFooter) { noAnchor++; continue; }
+          if (!state.hasFooter) return { kind: 'no-anchor', pageActive };
           const data = await Promise.resolve().then(() => inspect()).catch(() => null);
+          let loadedMain = Boolean(state.loadedMain);
           if (data && !stopped) {
             const payload = JSON.stringify(data);
             if (entry.lastPayload !== payload || entry.lastPath !== state.path || !state.loadedMain) {
               const applied = await run(`globalThis.__agyCapsuleDeck?.apply(${payload},${JSON.stringify(state.path)},${owner})??false`);
-              if (applied === 'superseded') return await supersede();
-              if (applied) { entry.lastPayload = payload; entry.lastPath = state.path; }
-              else { entry.lastPayload = ''; failed++; }
+              if (applied === 'superseded') { superseded = true; return { kind: 'superseded' }; }
+              if (applied) { entry.lastPayload = payload; entry.lastPath = state.path; loadedMain = true; }
+              else { entry.lastPayload = ''; return { kind: 'failed', pageActive }; }
             }
           }
           lastErr = '';
+          return { kind: 'ok', pageActive, loadedMain };
         } catch (error) {
-          if (stopped) return;
-          failed++;
+          if (stopped) return { kind: 'skipped' };
           const entry = sockets.get(target.id);
           if (entry) retire(entry, target.id);
           logOnce('page ' + target.id + ': ' + error.message);
+          return { kind: 'failed' };
         }
+      }));
+      if (superseded) return await supersede();
+      for (const r of results) {
+        if (r.pageActive) anyPageActive = true;
+        if (r.kind === 'no-anchor') noAnchor++;
+        else if (r.kind === 'failed') failed++;
+        else if (r.kind === 'ok' && !r.loadedMain) unloaded++;
       }
       if (stopped) return;
       noAnchorSince = list.length && noAnchor === list.length ? (noAnchorSince ?? now()) : null;
       failedRounds = list.length && failed === list.length ? failedRounds + 1 : 0;
       cdpState = discovery !== 'ok' ? discovery : failedRounds >= 3 ? 'inject-failed'
         : noAnchorSince !== null && now() - noAnchorSince >= 60_000 ? 'no-anchor' : 'ok';
+      const needsFastRetry = discovery !== 'ok' || list.length === 0 || noAnchor > 0 || failed > 0 || unloaded > 0;
+      if (needsFastRetry) {
+        nextDelay = RETRY_DELAYS_MS[Math.min(retryAttempt, RETRY_DELAYS_MS.length - 1)];
+        retryAttempt = Math.min(retryAttempt + 1, RETRY_DELAYS_MS.length - 1);
+      } else {
+        retryAttempt = 0;
+        nextDelay = INTERVAL_MS;
+      }
       options.onStatus?.(cdpState);
       options.onActivityState?.(anyPageActive);
     } finally {
@@ -2265,11 +2404,13 @@ export function startDeckInjector(inspect, options = {}) {
       if (pendingTick && !stopped) {
         pendingTick = false;
         queueMicrotask(() => { void tick(); });
+      } else if (!stopped) {
+        scheduleTick(nextDelay);
       }
     }
   };
 
-  const timer = setInterval(tick, INTERVAL_MS);
+  scheduleTick(INTERVAL_MS);
   console.log('[deck] lite injector started, port file:', options.portFile || PORT_FILE);
   return { tick, stop, status: () => cdpState };
 }

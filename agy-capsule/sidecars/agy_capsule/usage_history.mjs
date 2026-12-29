@@ -67,10 +67,10 @@ export function summarizeUsage(requests) {
   };
 }
 
-function pairStamp(path) {
+function pairStamp(path, prevStamp = null, now = Date.now) {
   // Opening a recently closed WAL DB plain read-only can leave an empty 0-byte -wal;
   // only a non-empty -wal holds frames that affect reads or the snapshot fingerprint.
-  return sqlitePairStamp(path, { ignoreEmptyWal: true });
+  return sqlitePairStamp(path, { ignoreEmptyWal: true, prevStamp, now });
 }
 
 // Rows are packed per file; a global ID points to a numeric handle, not a JS object.
@@ -310,12 +310,13 @@ export function createUsageHistory({
   let totals = null;
   let scanning = null;
   let syncedOnce = false;
+  const stamps = new Map();
   async function scan(index, extraActiveIds = []) {
     const { files } = index;
     const activeIds = new Set([...(getActiveIds() || []), ...extraActiveIds].filter(Boolean));
     const present = new Set();
     let changed = totals === null;
-    let unchanged = 0;
+    let lastYieldAt = now();
     let unread = 0;
     let anyDirReadable = false;
     for (const directory of directories) {
@@ -325,8 +326,8 @@ export function createUsageHistory({
         if (index !== state) return { ...emptyTotals(), unread: 0 };
         if (!name.endsWith('.db')) continue;
         const path = join(directory, name);
-        const before = pairStamp(path);
-        if (!before) continue;
+        const before = pairStamp(path, stamps.get(path) || null, now);
+        if (!before) { stamps.delete(path); continue; }
         present.add(path);
         const stale = files.get(path)?.key !== before.key;
         if (stale) {
@@ -336,21 +337,28 @@ export function createUsageHistory({
           try {
             const requests = readRequests(path, { immutable });
             if (index !== state) return { ...emptyTotals(), unread: 0 };
-            const after = pairStamp(path);
-            if (!after) present.delete(path);
+            const after = pairStamp(path, null, now);
+            if (!after) { present.delete(path); stamps.delete(path); }
             else if (after.key === before.key) {
               index.replace(path, before.key, requests);
+              stamps.set(path, after);
               changed = true;
-            } else unread++;
-          } catch { unread++; }
+            } else { stamps.delete(path); unread++; }
+          } catch { stamps.delete(path); unread++; }
+        } else {
+          stamps.set(path, before);
         }
-        if (stale || ++unchanged % 64 === 0) await pause();
+        if (now() - lastYieldAt >= 12) {
+          await pause();
+          lastYieldAt = now();
+        }
       }
     }
     if (index !== state) return { ...emptyTotals(), unread: 0 };
     for (const path of files.keys()) {
       if (present.has(path)) continue;
       index.deleteFile(path);
+      stamps.delete(path);
       changed = true;
     }
     if (changed) totals = index.snapshot();
@@ -363,6 +371,7 @@ export function createUsageHistory({
   }
   const clear = () => {
     state?.dispose();
+    stamps.clear();
     state = totals = scanning = null;
     syncedOnce = false;
   };

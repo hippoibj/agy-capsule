@@ -56,17 +56,21 @@ function shmHeaderToken(path) {
   return header ? header.toString('hex') : '';
 }
 
-export function sqlitePairStamp(path, { ignoreEmptyWal = false } = {}) {
+export function sqlitePairStamp(path, { ignoreEmptyWal = false, prevStamp = null, fastRevalidateMs = 2000, now = Date.now } = {}) {
   const db = fileStamp(path);
   if (!db || db.size === 0n) return null;
   const wal = fileStamp(path + '-wal');
   const activeWal = wal && (!ignoreEmptyWal || wal.size > 0n) ? wal : null;
+  if (!activeWal && prevStamp && prevStamp.hasWal === false && prevStamp.dbFileKey === db.key && (now() - db.mtimeMs >= fastRevalidateMs)) {
+    return prevStamp;
+  }
   const dbToken = dbHeaderToken(path, db.size);
   const walKey = activeWal
     ? `${activeWal.key}:${walHeaderToken(path + '-wal', activeWal.size)}:${activeWal.size > 0n ? shmHeaderToken(path + '-shm') : ''}`
     : 'no-wal';
   return {
     key: `${db.key}:${dbToken}|${walKey}`,
+    dbFileKey: db.key,
     hasWal: Boolean(wal && wal.size > 0n),
     mtimeMs: Math.max(db.mtimeMs, activeWal?.mtimeMs || 0),
   };

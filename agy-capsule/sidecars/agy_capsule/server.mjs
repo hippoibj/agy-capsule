@@ -65,6 +65,7 @@ const usageHistory = createUsageHistory({
   archive: usageArchive,
 });
 const USAGE_SCAN_INTERVAL_MS = 30_000;
+const initialPrefs = settingsStore.read();
 let cachedUsageData = null;
 let cachedUsageSig = '';
 let lastUsageScanAt = 0;
@@ -72,6 +73,14 @@ let usageScanInFlight = null;
 
 function usageEnabled(prefs = settingsStore.read()) {
   return prefs.showUsageActivity !== false || prefs.showModelUsage !== false;
+}
+
+if (usageEnabled(initialPrefs)) {
+  const prewarmed = usageArchive.snapshot();
+  if (prewarmed) {
+    cachedUsageData = prewarmed;
+    cachedUsageSig = JSON.stringify(prewarmed);
+  }
 }
 
 async function refreshUsageHistory({ force = false } = {}) {
@@ -105,6 +114,8 @@ const NO_QUOTA = { quotaGroups: [], dailyWeeklyBurn: {}, dailyWeeklyHistory: {},
 let cachedQuota = null;
 let cachedQuotaSig = '';
 let lastQuotaSuccessAt = 0;
+let quotaFetchInFlight = null;
+let lsVerifiedKey = '';
 let quotaManaged = false;
 let deckPageActive = false;
 let deckInjector = null;
@@ -139,51 +150,60 @@ async function loadQuotaOnce() {
   const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
   if (!lsAddr || !csrf) return { ok: false, kind: 'transient' };
-  const request = method => loopbackFetch(`http://${lsAddr}/exa.language_server_pb.LanguageServerService/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrf },
-    body: '{}',
-    signal: AbortSignal.timeout(3000),
-  });
+  const lsKey = `${lsAddr}|${csrf}`;
+  const run = (async () => {
+    const request = method => loopbackFetch(`http://${lsAddr}/exa.language_server_pb.LanguageServerService/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrf },
+      body: '{}',
+      signal: AbortSignal.timeout(3000),
+    });
+    try {
+      const res = await request('RetrieveUserQuotaSummary');
+      if (!res.ok) {
+        let body = null;
+        try { body = await res.json(); } catch {}
+        return { ok: false, kind: classifyQuotaFailure({ status: res.status, body }), status: res.status, body };
+      }
+      const data = await res.json();
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return { ok: false, kind: 'transient' };
+      }
+      lsVerifiedKey = lsKey;
+      const groups = data?.response?.groups ?? data?.groups;
+      const quotaGroups = Array.isArray(groups) ? groups : [];
+      let cloudPaygo = false;
+      if (quotaGroups.length === 0) {
+        cloudPaygo = cachedQuota?.cloudPaygo ?? false;
+        try {
+          const status = await request('GetUserStatus');
+          if (status.ok) {
+            const statusJson = await status.json();
+            cloudPaygo = statusJson?.userStatus?.userTier?.id === 'agy-business-paygo-tier';
+          }
+        } catch {}
+      }
+      const dailyWeeklyBurn = dailyWeeklyTracker.observe(quotaGroups);
+      const nextQuota = { quotaGroups, dailyWeeklyBurn, cloudPaygo, hideQuota: quotaGroups.length === 0 };
+      const nextSig = JSON.stringify(nextQuota);
+      const changed = cachedQuota === null || nextSig !== cachedQuotaSig;
+      cachedQuota = nextQuota;
+      cachedQuotaSig = nextSig;
+      lastQuotaSuccessAt = Date.now();
+      if (changed) void deckInjector?.tick?.();
+      return { ok: true, quota: cachedQuota };
+    } catch (error) {
+      return { ok: false, kind: classifyQuotaFailure({ error }), error };
+    }
+  })();
+  quotaFetchInFlight = run;
   try {
-    const res = await request('RetrieveUserQuotaSummary');
-    if (!res.ok) {
-      let body = null;
-      try { body = await res.json(); } catch {}
-      return { ok: false, kind: classifyQuotaFailure({ status: res.status, body }), status: res.status, body };
-    }
-    const data = await res.json();
-    if (!data || typeof data !== 'object' || Array.isArray(data)) {
-      return { ok: false, kind: 'transient' };
-    }
-    const groups = data?.response?.groups ?? data?.groups;
-    const quotaGroups = Array.isArray(groups) ? groups : [];
-    let cloudPaygo = false;
-    if (quotaGroups.length === 0) {
-      cloudPaygo = cachedQuota?.cloudPaygo ?? false;
-      try {
-        const status = await request('GetUserStatus');
-        if (status.ok) {
-          const statusJson = await status.json();
-          cloudPaygo = statusJson?.userStatus?.userTier?.id === 'agy-business-paygo-tier';
-        }
-      } catch {}
-    }
-    const dailyWeeklyBurn = dailyWeeklyTracker.observe(quotaGroups);
-    const nextQuota = { quotaGroups, dailyWeeklyBurn, cloudPaygo, hideQuota: quotaGroups.length === 0 };
-    const nextSig = JSON.stringify(nextQuota);
-    const changed = cachedQuota === null || nextSig !== cachedQuotaSig;
-    cachedQuota = nextQuota;
-    cachedQuotaSig = nextSig;
-    lastQuotaSuccessAt = Date.now();
-    if (changed) void deckInjector?.tick?.();
-    return { ok: true, quota: cachedQuota };
-  } catch (error) {
-    return { ok: false, kind: classifyQuotaFailure({ error }), error };
+    return await run;
+  } finally {
+    if (quotaFetchInFlight === run) quotaFetchInFlight = null;
   }
 }
 
-const initialPrefs = settingsStore.read();
 const quotaScheduler = createQuotaScheduler({
   fetcher: loadQuotaOnce,
   initialEnabled: false,
@@ -297,9 +317,18 @@ export async function startPanel(loadSdk = () => import('sidecar_sdk'), env = pr
     contentType: 'application/json',
     body: JSON.stringify({ uiVersion: PANEL_VERSION }),
   }), 'GET');
-  app.api('/api/context', () => {
+  app.api('/api/context', async () => {
     touchSidebarActivity();
     syncQuotaActivity();
+    if (cachedQuota === null && quotaFetchInFlight) {
+      await Promise.race([
+        quotaFetchInFlight.catch(() => null),
+        new Promise(resolve => {
+          const timer = setTimeout(resolve, 1200);
+          timer.unref?.();
+        }),
+      ]);
+    }
     const prefs = settingsStore.read();
     if (resetFeedEnabled(prefs)) {
       void resetFeed.refresh().then(updated => { if (updated) void deckInjector?.tick?.(); });
@@ -339,8 +368,33 @@ export async function startPanel(loadSdk = () => import('sidecar_sdk'), env = pr
 if (isMain && (process.env.ANTIGRAVITY_LS_ADDRESS || process.env.ANTIGRAVITY_SIDECAR_WEB_PORT)) {
   quotaManaged = true;
   syncQuotaActivity();
+  if (usageEnabled()) void refreshUsageHistory();
+  const verifyOrigin = async (address, token) => {
+    const key = `${address}|${token}`;
+    if (lsVerifiedKey === key) return true;
+    if (quotaFetchInFlight) {
+      await quotaFetchInFlight.catch(() => null);
+      if (lsVerifiedKey === key) return true;
+    }
+    try {
+      const res = await loopbackFetch(`http://${address}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': token },
+        body: '{}',
+        redirect: 'error',
+        signal: AbortSignal.timeout(3000),
+      });
+      await res.body?.cancel();
+      if (res.ok) {
+        lsVerifiedKey = key;
+        return true;
+      }
+    } catch {}
+    return false;
+  };
   const injector = deckInjector = startDeckInjector(() => buildQuotaPayload(settingsStore.read(), 'deck'), {
     productRoots,
+    verifyOrigin,
     onStatus: state => cdpNotice.observe(state),
     onActivityState: active => { deckPageActive = active === true; syncQuotaActivity(); },
     onResetActivity: () => {

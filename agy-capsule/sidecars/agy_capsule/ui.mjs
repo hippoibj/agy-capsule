@@ -182,7 +182,7 @@ export function createPresentation() {
       weeklyDailyBurnCriticalTip: '当天累计消耗周额度达到该比例时将周额度标红（不影响低于红阈值时标红；填 0 关闭）。',
       dailyWeeklyUsed: '今日已用周额度 {n}%',
       dailyWeeklyBurnHit: '已达当日预警',
-      dailyWeeklyBadge: '日/周：{n}%',
+      dailyWeeklyBadge: '日内周占比：{n}%',
       quotaIndicator: '详情图形',
       bar: '进度条',
       ring: '圆环',
@@ -297,7 +297,7 @@ export function createPresentation() {
       weeklyDailyBurnCriticalTip: '當天累計消耗每週額度達此比例時將每週額度標紅（不影響低於紅閾值時標紅；填 0 關閉）。',
       dailyWeeklyUsed: '今日已用每週額度 {n}%',
       dailyWeeklyBurnHit: '已達當日預警',
-      dailyWeeklyBadge: '日/週：{n}%',
+      dailyWeeklyBadge: '日內週佔比：{n}%',
       quotaIndicator: '詳情圖形',
       bar: '進度條',
       ring: '圓環',
@@ -747,7 +747,7 @@ export function createPresentation() {
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   return {
-    version: 216,
+    version: 218,
     dictionaries, locale, systemLocale, detailLocale, apply, appearance, panelSurface, resolveFontStack,
     formatReset, formatTokens, escapeHtml, quotaTooltip, applyQuotaTooltips, quotaThresholds, quotaColors,
     hexToRgb, quotaTone, quotaBucketTone, toneColor, toneRgb, quotaColor, quotaRgb, makeRingSvg,
@@ -755,4 +755,4 @@ export function createPresentation() {
   };
 }
 
-export const getPresentationScript = () => `if (globalThis.__agyCapsulePresentation?.version !== 216) globalThis.__agyCapsulePresentation = (${createPresentation.toString()})();`;
+export const getPresentationScript = () => `if (globalThis.__agyCapsulePresentation?.version !== 218) globalThis.__agyCapsulePresentation = (${createPresentation.toString()})();`;

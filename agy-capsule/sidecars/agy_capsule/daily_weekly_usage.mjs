@@ -35,6 +35,13 @@ export function createDailyWeeklyTracker(
   now = Date.now,
 ) {
   let state = null;
+  let cachedSnapshot = null;
+  let cachedHistorySnapshot = null;
+
+  function invalidateSnapshots() {
+    cachedSnapshot = null;
+    cachedHistorySnapshot = null;
+  }
 
   function makeEmpty(day, history = {}) {
     return { day, pools: {}, history: pruneHistory(history) };
@@ -42,6 +49,7 @@ export function createDailyWeeklyTracker(
 
   function load() {
     const today = localDayKey(now());
+    invalidateSnapshots();
     try {
       const raw = JSON.parse(readFileSync(filePath, 'utf8'));
       if (raw && typeof raw === 'object') {
@@ -89,28 +97,33 @@ export function createDailyWeeklyTracker(
       load();
     } else if (state.day !== today) {
       state = makeEmpty(today, state.history);
+      invalidateSnapshots();
       save();
     }
   }
 
   function snapshot() {
     ensureToday();
+    if (cachedSnapshot) return cachedSnapshot;
     const out = {};
     for (const [key, rec] of Object.entries(state.pools)) {
       out[key] = Math.max(0, Math.round(Number(rec.burnedPct) || 0));
     }
-    return out;
+    cachedSnapshot = Object.freeze(out);
+    return cachedSnapshot;
   }
 
   function historySnapshot() {
     ensureToday();
+    if (cachedHistorySnapshot) return cachedHistorySnapshot;
     const merged = pruneHistory(state.history);
     const todayEntry = merged[state.day] ? { ...merged[state.day] } : {};
     for (const [key, rec] of Object.entries(state.pools)) {
       todayEntry[key] = Math.max(0, Math.round(Number(rec.burnedPct) || 0));
     }
     if (Object.keys(todayEntry).length > 0) merged[state.day] = todayEntry;
-    return merged;
+    cachedHistorySnapshot = Object.freeze(merged);
+    return cachedHistorySnapshot;
   }
 
   function observe(quotaGroups = []) {
@@ -150,6 +163,7 @@ export function createDailyWeeklyTracker(
     }
     if (dirty) {
       state.history = pruneHistory(state.history);
+      invalidateSnapshots();
       save();
     }
     return snapshot();
