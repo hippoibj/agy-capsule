@@ -2,7 +2,7 @@ import { DEFAULT_SETTINGS } from './settings.mjs';
 import { getPresentationScript } from './ui.mjs';
 import { resetHeader } from './gemini_resets.mjs';
 
-export const PANEL_VERSION = 218;
+export const PANEL_VERSION = 221;
 
 export function createSidebarHtml() {
   const presentationBootstrap = getPresentationScript();
@@ -304,12 +304,20 @@ export function createSidebarHtml() {
         <input type="checkbox" data-check="showContextInFooter" />
       </label>
       <label class="row">
+        <div><div class="row-label" data-i18n="showGitRemoteInFooter"></div><div class="row-tip" data-i18n="showGitRemoteInFooterTip"></div></div>
+        <input type="checkbox" data-check="showGitRemoteInFooter" />
+      </label>
+      <label class="row">
         <div><div class="row-label" data-i18n="showUsageActivity"></div><div class="row-tip" data-i18n="showUsageActivityTip"></div></div>
         <input type="checkbox" data-check="showUsageActivity" />
       </label>
       <label class="row">
         <div><div class="row-label" data-i18n="showModelUsage"></div><div class="row-tip" data-i18n="showModelUsageTip"></div></div>
         <input type="checkbox" data-check="showModelUsage" />
+      </label>
+      <label class="row">
+        <div><div class="row-label" data-i18n="showQuotaTrend"></div><div class="row-tip" data-i18n="showQuotaTrendTip"></div></div>
+        <input type="checkbox" data-check="showQuotaTrend" />
       </label>
       <label class="row"><span class="row-label" data-i18n="showQuotaSidebar"></span><input type="checkbox" data-check="showQuotaSidebar" /></label>
       <div class="row">

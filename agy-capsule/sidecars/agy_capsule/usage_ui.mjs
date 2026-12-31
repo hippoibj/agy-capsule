@@ -13,6 +13,7 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
       usageLoading: 'Reading local conversations…', usageEmpty: 'No usage recorded yet.', usageUnread: '{n} conversation file(s) could not be read.',
       usageByModel: 'Usage by model', usageDay: 'Day', usageWeek: 'Week', usageMonth: 'Month', usageOlder: 'Older', usageNewer: 'Newer',
       usageUnknownModel: 'Unknown model', usageOtherModels: 'Other models', usageDefaultTier: 'Default', usageNoneInRange: 'No usage in this period.',
+      usageNoneInDay: 'No usage on this day.', usageNoneInWeek: 'No usage in this week.', usageNoneInMonth: 'No usage in this month.',
       usagePickDate: 'Pick date', usagePrevMonth: 'Previous month', usageNextMonth: 'Next month',
       usagePrevYear: 'Previous year', usageNextYear: 'Next year', usageJumpLatest: 'Latest', usageHasData: 'Has usage',
       usageWeekdays: ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'],
@@ -30,6 +31,7 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
       usageLoading: '正在读取本机对话…', usageEmpty: '暂无用量记录。', usageUnread: '{n} 个对话文件未能读取。',
       usageByModel: '按模型统计', usageDay: '日', usageWeek: '周', usageMonth: '月', usageOlder: '更早', usageNewer: '更晚',
       usageUnknownModel: '未知模型', usageOtherModels: '其他模型', usageDefaultTier: '默认', usageNoneInRange: '这段时间没有用量。',
+      usageNoneInDay: '当日没有用量。', usageNoneInWeek: '当周没有用量。', usageNoneInMonth: '当月没有用量。',
       usagePickDate: '选择日期', usagePrevMonth: '上个月', usageNextMonth: '下个月',
       usagePrevYear: '上一年', usageNextYear: '下一年', usageJumpLatest: '回到最新', usageHasData: '有用量',
       usageWeekdays: ['一', '二', '三', '四', '五', '六', '日'],
@@ -47,6 +49,7 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
       usageLoading: '正在讀取本機對話…', usageEmpty: '尚無用量記錄。', usageUnread: '{n} 個對話檔案未能讀取。',
       usageByModel: '按模型統計', usageDay: '日', usageWeek: '週', usageMonth: '月', usageOlder: '更早', usageNewer: '更晚',
       usageUnknownModel: '未知模型', usageOtherModels: '其他模型', usageDefaultTier: '預設', usageNoneInRange: '這段時間沒有用量。',
+      usageNoneInDay: '當日沒有用量。', usageNoneInWeek: '當週沒有用量。', usageNoneInMonth: '當月沒有用量。',
       usagePickDate: '選擇日期', usagePrevMonth: '上個月', usageNextMonth: '下個月',
       usagePrevYear: '上一年', usageNextYear: '下一年', usageJumpLatest: '回到最新', usageHasData: '有用量',
       usageWeekdays: ['一', '二', '三', '四', '五', '六', '日'],
@@ -207,7 +210,8 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
       + unread;
   }
 
-  const PALETTE = ['#388bfd', '#e86a24', '#00b386', '#d4940a', '#a371f7', '#e06c75'];
+  const PALETTE = ['#388bfd', '#e86a24', '#00b386', '#d4940a', '#a371f7', '#e06c75', '#06b6d4', '#ec4899', '#84cc16', '#f97316'];
+  const OTHER_COLOR = 'rgba(142, 142, 147, 0.55)';
   const SPANS = { day: 8, week: 12, month: 12 };
   const TIER_LABEL = { off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', extra: 'Extra', max: 'Max', thinking: 'Thinking' };
   const PAREN_TIER_RE = /^(.*?)\s*\((?:thinking[\s,/-]+)?(off|minimal|low|medium|high|xhigh|extra|max)(?:\s+thinking)?\)$/i;
@@ -218,12 +222,12 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
   const GEMINI_ELEMENT_VERSION_RE = /^(gemini)([\s._-]+)4([\s._-]+)(neon|carbon|hydrogen|helium|argon)(?=$|[\s._(-])/i;
   const canonicalizeGeminiElementName = raw => String(raw || '').replace(GEMINI_ELEMENT_VERSION_RE, '$1$2$4');
 
-  // Groups effort variants under their model family while keeping the tier for hover details.
-  // Also strips trailing effort tiers from fallback response_model slugs and aligns their key
-  // with display names when both appear in the history.
+  // Groups effort variants under their model family key while giving each model + effort tier
+  // its own variant key so different thinking modes are tracked separately. Also aligns fallback
+  // response_model slugs with display names when both appear in the history.
   function splitModelName(raw) {
     const trimmed = canonicalizeGeminiElementName(String(raw || '').trim().replace(/^models\//i, '').trim());
-    if (!trimmed) return { key: '', family: '', tier: '', isDisplay: false };
+    if (!trimmed) return { key: '', familyKey: '', family: '', tier: '', isDisplay: false };
     let family = trimmed;
     let tier = '';
     let match = PAREN_TIER_RE.exec(trimmed) || PAREN_THINK_RE.exec(trimmed);
@@ -237,9 +241,11 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
         tier = TIER_LABEL[match[2].toLowerCase()] || match[2];
       }
     }
-    const key = family.toLowerCase().replace(/[\s._-]+/g, '-');
+    const familyKey = family.toLowerCase().replace(/[\s._-]+/g, '-');
+    const tierKey = tier ? tier.toLowerCase() : '';
+    const key = familyKey ? (tierKey ? `${familyKey}::${tierKey}` : familyKey) : '';
     const isDisplay = /\s|[A-Z]/.test(family);
-    return { key, family, tier, isDisplay };
+    return { key, familyKey, family, tier, isDisplay };
   }
 
   const MIN_DAY = '2000-01-01';
@@ -295,41 +301,69 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
       return { from, to, name: from === to ? from : `${from} – ${to}`, label: unit === 'week' ? `${Number(from.slice(5, 7))}/${Number(from.slice(8))}` : String(Number(from.slice(8))) };
     });
   }
-  // Stacked bars for one page and the model families behind them. A family's colour follows its
-  // all-time rank so it stays the same from page to page; families beyond the palette share the
-  // last slot, while effort tiers stay available for hover details.
-  function modelView(data = {}, { today = localDay(), period = 'day', shift = 0, anchor = null } = {}) {
+  const barKeyOf = (span, unit) => (unit === 'month' ? span.name : span.from);
+  const formatBarLabel = (span, unit) => {
+    if (unit === 'day') return span.from;
+    if (unit === 'month') return span.name;
+    return `${span.from} – ${span.to.slice(0, 4) === span.from.slice(0, 4) ? span.to.slice(5) : span.to}`;
+  };
+  // Stacked bars for one page and the model + effort tier entries behind the selected bar
+  // (defaulting to the latest bar on the page). A variant's colour follows its all-time rank so
+  // it stays the same across bars and pages; stacked segments beyond the palette share the last
+  // slot, while every bar's list and hover details retain all variants individually.
+  function modelView(data = {}, { today = localDay(), period = 'day', shift = 0, anchor = null, selected = null } = {}) {
     const unit = SPANS[period] ? period : 'day';
     const days = (data.days || []).filter(day => !(day.date > today));
     const allTime = new Map();
     const familyLabel = new Map();
+    const variantMeta = new Map();
     for (const day of days) {
       for (const model of day.models || []) {
         const parsed = splitModelName(model.name);
         allTime.set(parsed.key, (allTime.get(parsed.key) || 0) + tokensOf(model));
-        const existing = familyLabel.get(parsed.key);
+        const existing = familyLabel.get(parsed.familyKey);
         if (!existing || (parsed.isDisplay && !existing.isDisplay) || (parsed.isDisplay === existing.isDisplay && parsed.family < existing.family)) {
-          familyLabel.set(parsed.key, { name: parsed.family, isDisplay: parsed.isDisplay });
+          familyLabel.set(parsed.familyKey, { name: parsed.family, isDisplay: parsed.isDisplay });
+        }
+        if (!variantMeta.has(parsed.key)) {
+          variantMeta.set(parsed.key, { key: parsed.key, familyKey: parsed.familyKey, tier: parsed.tier });
         }
       }
     }
+    const variantDisplayName = meta => {
+      const family = familyLabel.get(meta.familyKey)?.name ?? '';
+      return {
+        family,
+        tier: meta.tier,
+        displayName: family ? (meta.tier ? `${family} (${meta.tier})` : family) : '',
+      };
+    };
     const ranked = [...allTime].sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1)).map(([key]) => key);
     const slotOf = new Map(ranked.map((key, index) => [key, Math.min(index, PALETTE.length)]));
-    const series = [...PALETTE, 'rgba(142, 142, 147, 0.55)'].map((color, index) => {
+    const colorOf = key => {
+      const slot = slotOf.get(key);
+      return slot !== undefined && slot < PALETTE.length ? PALETTE[slot] : OTHER_COLOR;
+    };
+    const paletteMeta = [...PALETTE, OTHER_COLOR].map((color, index) => {
       const key = index < PALETTE.length ? ranked[index] : null;
-      return {
-        key,
-        name: key === null ? null : (key === undefined ? undefined : familyLabel.get(key)?.name ?? ''),
-        color,
-        ...emptyParts(),
-        tiersMap: new Map(),
-        familiesMap: new Map(),
-      };
+      if (key === null) return { key: null, familyKey: '', name: null, family: '', tier: '', color };
+      if (key === undefined) return { key: undefined, familyKey: '', name: undefined, family: '', tier: '', color };
+      const meta = variantMeta.get(key);
+      const { family, tier, displayName } = variantDisplayName(meta);
+      return { key, familyKey: meta.familyKey, name: displayName, family, tier, color };
     });
-    const bars = usagePeriods(today, unit, Math.min(0, shift), anchor).map(span => ({ ...span, tokens: 0, requests: 0, parts: series.map(() => 0) }));
+    const rawBars = usagePeriods(today, unit, Math.min(0, shift), anchor).map(span => ({
+      ...span,
+      key: barKeyOf(span, unit),
+      tokens: 0,
+      requests: 0,
+      parts: paletteMeta.map(() => 0),
+      bucket: emptyParts(),
+      entries: new Map(),
+    }));
     const pageParts = emptyParts();
     for (const day of days) {
-      const bar = bars.find(span => span.from <= day.date && day.date <= span.to);
+      const bar = rawBars.find(span => span.from <= day.date && day.date <= span.to);
       if (!bar) continue;
       for (const model of day.models || []) {
         const parsed = splitModelName(model.name);
@@ -338,57 +372,84 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
         bar.parts[slot] += tokens;
         bar.tokens += tokens;
         bar.requests += model.requests || 0;
+        addParts(bar.bucket, model);
         addParts(pageParts, model);
-        const entry = series[slot];
+        const entry = bar.entries.get(parsed.key)
+          ?? bar.entries.set(parsed.key, { key: parsed.key, familyKey: parsed.familyKey, tier: parsed.tier, ...emptyParts() }).get(parsed.key);
         addParts(entry, model);
-        if (slot < PALETTE.length) {
-          const tierBucket = entry.tiersMap.get(parsed.tier) ?? entry.tiersMap.set(parsed.tier, emptyParts()).get(parsed.tier);
-          addParts(tierBucket, model);
-        } else {
-          const famName = familyLabel.get(parsed.key)?.name ?? '';
-          const famBucket = entry.familiesMap.get(parsed.key) ?? entry.familiesMap.set(parsed.key, { name: famName, ...emptyParts() }).get(parsed.key);
-          addParts(famBucket, model);
-        }
       }
     }
-    const finalize = entry => {
-      const tiers = [...entry.tiersMap.entries()]
-        .map(([tier, bucket]) => ({ tier, tokens: tokensOf(bucket), ...bucket }))
-        .filter(item => item.tokens > 0)
-        .sort((a, b) => b.tokens - a.tokens || (a.tier < b.tier ? -1 : a.tier > b.tier ? 1 : 0));
-      const families = [...entry.familiesMap.values()]
-        .map(bucket => ({ ...bucket, tokens: tokensOf(bucket) }))
+    const finalizeBarModels = bar => {
+      const items = [...bar.entries.values()]
+        .map(entry => {
+          const { family, tier, displayName } = variantDisplayName(entry);
+          return {
+            key: entry.key,
+            familyKey: entry.familyKey,
+            family,
+            tier,
+            name: displayName,
+            color: colorOf(entry.key),
+            requests: entry.requests,
+            uncached: entry.uncached,
+            cacheRead: entry.cacheRead,
+            cacheWrite: entry.cacheWrite,
+            output: entry.output,
+            tokens: tokensOf(entry),
+            showDefaultTier: false,
+          };
+        })
         .filter(item => item.tokens > 0)
         .sort((a, b) => b.tokens - a.tokens || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-      return {
-        key: entry.key, name: entry.name, color: entry.color,
-        requests: entry.requests, uncached: entry.uncached, cacheRead: entry.cacheRead, cacheWrite: entry.cacheWrite, output: entry.output,
-        tokens: tokensOf(entry),
-        tiers,
-        families,
-      };
+      const familiesWithTier = new Set(items.filter(item => item.tier).map(item => item.familyKey));
+      for (const item of items) {
+        if (!item.tier && familiesWithTier.has(item.familyKey)) item.showDefaultTier = true;
+      }
+      return items;
     };
-    const [first, last] = [bars[0], bars.at(-1)];
+    const [first, last] = [rawBars[0], rawBars.at(-1)];
+    const selectedKey = typeof selected === 'string' && selected ? selected : null;
+    const selectedBar = (selectedKey && rawBars.find(bar => bar.key === selectedKey)) || last;
+    const bars = rawBars.map(raw => {
+      const { bucket: _bucket, entries: _entries, ...rest } = raw;
+      return {
+        ...rest,
+        selected: rest.key === selectedBar.key,
+        models: finalizeBarModels(raw),
+      };
+    });
+    const selectedModels = bars.find(bar => bar.key === selectedBar.key)?.models || [];
     const [start, end] = unit === 'month' ? [first.name, last.name] : [first.from, last.to];
     const range = unit === 'month' && start.slice(0, 4) === end.slice(0, 4) && start.endsWith('-01') && end.endsWith('-12')
       ? start.slice(0, 4)
       : `${start} – ${end.slice(0, 4) === start.slice(0, 4) ? end.slice(5) : end}`;
-    const finalized = series.map(finalize);
     const newer = unit === 'month'
       ? last.name < today.slice(0, 7)
       : unit === 'week'
         ? last.from < weekStart(today)
         : last.to < today;
+    const selectedTokens = tokensOf(selectedBar.bucket);
     return {
       bars,
-      series: finalized,
+      series: paletteMeta,
+      selected: {
+        key: selectedBar.key,
+        name: selectedBar.name,
+        label: formatBarLabel(selectedBar, unit),
+        from: selectedBar.from,
+        to: selectedBar.to,
+        tokens: selectedTokens,
+        requests: selectedBar.bucket.requests,
+        parts: selectedBar.bucket,
+      },
       max: Math.max(...bars.map(bar => bar.tokens)),
-      tokens: tokensOf(pageParts),
-      requests: pageParts.requests,
-      parts: pageParts,
-      models: finalized
-        .filter(entry => entry.tokens > 0)
-        .sort((a, b) => (a.name === null) - (b.name === null) || b.tokens - a.tokens),
+      tokens: selectedTokens,
+      requests: selectedBar.bucket.requests,
+      parts: selectedBar.bucket,
+      pageTokens: tokensOf(pageParts),
+      pageRequests: pageParts.requests,
+      isLatestSelected: !newer && selectedBar === last,
+      models: selectedModels,
       range,
       startDate: first.from,
       endDate: last.to,
@@ -397,7 +458,7 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
       newer,
     };
   }
-  function modelsHtml(data, { today = localDay(), period = 'day', shift = 0, anchor = null, calendarOpen = false, language = 'en', showUnread = true, dailyWeeklyHistory = null } = {}) {
+  function modelsHtml(data, { today = localDay(), period = 'day', shift = 0, anchor = null, selected = null, calendarOpen = false, language = 'en', showUnread = true, dailyWeeklyHistory = null } = {}) {
     const unit = SPANS[period] ? period : 'day';
     const t = dictionaries[language] || dictionaries.en;
     const head = `<div class="usage-head"><span class="usage-title"${tipAttr({ prose: t.usageScopeTip })}>${escapeHtml(t.usageByModel)}</span><span class="usage-seg" role="group">`
@@ -407,8 +468,15 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
     if (!data) return head + note(t.usageLoading);
     const unread = showUnread && data.unread > 0 ? note(t.usageUnread.replace('{n}', exact(data.unread))) : '';
     if (!(data.days || []).length) return head + note(t.usageEmpty) + unread;
-    const view = modelView(data, { today, period: unit, shift, anchor });
-    const nameOf = entry => (entry.name === null ? t.usageOtherModels : entry.name || t.usageUnknownModel);
+    const view = modelView(data, { today, period: unit, shift, anchor, selected });
+    const familyNameOf = entry => entry.family || t.usageUnknownModel;
+    const tierBadgeOf = entry => entry.tier || (entry.showDefaultTier ? t.usageDefaultTier : '');
+    const fullNameOf = entry => {
+      if (entry.name === null) return t.usageOtherModels;
+      const fam = familyNameOf(entry);
+      const tier = tierBadgeOf(entry);
+      return tier ? `${fam} (${tier})` : fam;
+    };
     const step = (delta, label, enabled) => `<button type="button" data-usage-shift="${delta}" aria-label="${escapeHtml(label)}"${enabled ? '' : ' disabled'}>${delta < 0 ? '‹' : '›'}</button>`;
     const weekTotals = new Map();
     if (unit === 'day') {
@@ -446,9 +514,11 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
       if (item.tokens) {
         const wkTotal = unit === 'day' ? (weekTotals.get(weekStart(item.from)) || 0) : 0;
         const wkShare = wkTotal > 0 ? ` · ${t.usageWeekShare.replace('{pct}', String(Math.round((item.tokens / wkTotal) * 100)))}` : '';
-        const modelRows = item.parts.map((tokens, slot) => (tokens
-          ? { label: nameOf(view.series[slot]), value: formatTokens(tokens, language), color: view.series[slot].color }
-          : null)).filter(Boolean);
+        const modelRows = item.models.map(entry => ({
+          label: fullNameOf(entry),
+          value: formatTokens(entry.tokens, language),
+          color: entry.color,
+        }));
         const groups = [modelRows];
         if (burnRows.length > 0) groups.push(burnRows);
         barTip = {
@@ -465,40 +535,41 @@ export function createUsagePresentation(formatTokens, escapeHtml) {
       } else {
         barTip = { prose: item.name };
       }
-      return `<div class="usage-bar"${tipAttr(barTip)}><span style="flex:${1000 - weight} 0 0"></span>`
+      return `<button type="button" class="usage-bar" data-usage-bar="${escapeHtml(item.key)}" aria-pressed="${item.selected ? 'true' : 'false'}"${item.selected ? ' data-selected="true"' : ''}${tipAttr(barTip)}><span style="flex:${1000 - weight} 0 0"></span>`
         + (item.tokens ? `<span class="usage-bar-stack" style="flex:${weight} 0 0">${item.parts.map((tokens, slot) => (tokens ? `<i style="flex:${Math.max(1, Math.round(tokens / item.tokens * 1000))} 0 0;background:${view.series[slot].color}"></i>` : '')).join('')}</span>` : '')
         + ((view.bars.length - 1 - index) % stride === 0 ? `<span class="usage-bar-x">${escapeHtml(item.label)}</span>` : '')
-        + '</div>';
+        + '</button>';
     };
-    const rowTip = entry => {
-      const groups = [breakdownRows(entry, t, language)];
-      if (entry.name === null && entry.families.length) {
-        groups.push(entry.families.map(fam => ({
-          label: fam.name || t.usageUnknownModel,
-          value: `${formatTokens(fam.tokens, language)} (${Math.round(fam.tokens / entry.tokens * 100)}%) · ${requestsText(fam.requests, t)}`,
-        })));
-      } else if (entry.tiers.some(item => item.tier)) {
-        groups.push(entry.tiers.map(item => ({
-          label: item.tier || t.usageDefaultTier,
-          value: `${formatTokens(item.tokens, language)} (${Math.round(item.tokens / entry.tokens * 100)}%) · ${requestsText(item.requests, t)}`,
-        })));
-      }
-      return { meta: requestsText(entry.requests, t), groups };
+    const rowTip = entry => ({
+      title: fullNameOf(entry),
+      meta: requestsText(entry.requests, t),
+      groups: [breakdownRows(entry, t, language)],
+    });
+    const row = entry => {
+      const tierText = tierBadgeOf(entry);
+      const share = view.tokens > 0 ? Math.round(entry.tokens / view.tokens * 100) : 0;
+      return `<div class="usage-model"${tipAttr(rowTip(entry))}>`
+        + `<span class="usage-dot" style="background:${entry.color}"></span>`
+        + `<span class="usage-model-name"><span class="usage-model-family">${escapeHtml(familyNameOf(entry))}</span>${tierText ? `<span class="usage-model-tier">${escapeHtml(tierText)}</span>` : ''}</span>`
+        + `<span class="usage-model-share">${share}%</span><span class="usage-model-tokens">${formatTokens(entry.tokens, language)}</span></div>`;
     };
-    const row = entry => `<div class="usage-model"${tipAttr(rowTip(entry))}>`
-      + `<span class="usage-dot" style="background:${entry.color}"></span><span class="usage-model-name">${escapeHtml(nameOf(entry))}</span>`
-      + `<span class="usage-model-share">${Math.round(entry.tokens / view.tokens * 100)}%</span><span class="usage-model-tokens">${formatTokens(entry.tokens, language)}</span></div>`;
     const totalTip = view.tokens > 0
-      ? { title: `${formatTokens(view.tokens, language)} tokens`, meta: requestsText(view.requests, t), groups: [breakdownRows(view.parts, t, language)] }
-      : { prose: '0 tokens' };
+      ? { title: `${view.selected.label} · ${formatTokens(view.tokens, language)} tokens`, meta: requestsText(view.requests, t), groups: [breakdownRows(view.parts, t, language)] }
+      : { title: view.selected.label, prose: '0 tokens' };
     const rangeControl = unit === 'month'
       ? `<span class="usage-range" title="${escapeHtml(view.range)}">${escapeHtml(view.range)}</span>`
       : `<button type="button" class="usage-range" data-usage-calendar-toggle aria-haspopup="dialog" aria-expanded="${calendarOpen ? 'true' : 'false'}" title="${escapeHtml(`${t.usagePickDate} · ${view.range}`)}"><span class="usage-range-text">${escapeHtml(view.range)}</span><span class="usage-range-caret" aria-hidden="true">▾</span></button>`;
+    const latestBtn = view.isLatestSelected
+      ? ''
+      : `<button type="button" class="usage-nav-latest" data-usage-latest>${escapeHtml(t.usageJumpLatest)}</button>`;
+    const emptyText = unit === 'day' ? (t.usageNoneInDay || t.usageNoneInRange)
+      : unit === 'week' ? (t.usageNoneInWeek || t.usageNoneInRange)
+        : (t.usageNoneInMonth || t.usageNoneInRange);
     return head
-      + `<div class="usage-nav">${step(-1, t.usageOlder, view.older)}${rangeControl}${step(1, t.usageNewer, view.newer)}`
-      + `<span class="usage-nav-total"${tipAttr(totalTip)}>${formatTokens(view.tokens, language)} · ${escapeHtml(requestsText(view.requests, t))}</span></div>`
-      + `<div class="usage-bars" role="img" aria-label="${escapeHtml(t.usageByModel)}">${view.bars.map(bar).join('')}</div>`
-      + (view.models.length ? `<div class="usage-models">${view.models.map(row).join('')}</div>` : note(t.usageNoneInRange))
+      + `<div class="usage-nav">${step(-1, t.usageOlder, view.older)}${rangeControl}${step(1, t.usageNewer, view.newer)}${latestBtn}</div>`
+      + `<div class="usage-bars" data-has-selection="true" role="group" aria-label="${escapeHtml(t.usageByModel)}">${view.bars.map(bar).join('')}</div>`
+      + `<div class="usage-selected-head"><span class="usage-selected-label">${escapeHtml(view.selected.label)}</span><span class="usage-nav-total"${tipAttr(totalTip)}>${formatTokens(view.tokens, language)} · ${escapeHtml(requestsText(view.requests, t))}</span></div>`
+      + (view.models.length ? `<div class="usage-models">${view.models.map(row).join('')}</div>` : note(emptyText))
       + unread;
   }
   function calendarHtml(data, { today = localDay(), period = 'day', anchor = null, cursor = null, language = 'en' } = {}) {

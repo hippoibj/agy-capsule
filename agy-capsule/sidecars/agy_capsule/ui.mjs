@@ -29,10 +29,20 @@ export function createPresentation() {
       showContextInFooterTip: 'Show current conversation context ring and percentage right after the native usage ring (falls back to the start of the right toolbar or footer left; red above 70%).',
       contextUsedTip: 'Context used {pct}% ({used} / {limit} tokens)',
       contextHighWarn: 'High context usage',
+      showGitRemoteInFooter: 'Remote branch button in footer',
+      showGitRemoteInFooterTip: 'Show a Remote button beside the mode selector to open the current conversation\'s remote branch in your default browser. Hidden when no Git remote is found.',
+      gitRemoteLabel: 'Remote',
+      gitRemoteBranchTip: 'Open remote branch: {ref}',
+      gitRemoteCommitTip: 'Open remote commit: {ref}',
       showUsageActivity: 'Token activity in popup',
       showUsageActivityTip: 'Show local token totals and daily/weekly heatmap beside the quota panel.',
       showModelUsage: 'Usage by model in popup',
       showModelUsageTip: 'Show per-model stacked chart and share breakdown beside the quota panel.',
+      showQuotaTrend: 'Quota trend in popup',
+      showQuotaTrendTip: 'Show rolling 48-hour remaining quota line chart with idle compression beside the quota panel.',
+      pinPopup: 'Pin popup',
+      unpinPopup: 'Unpin popup',
+      closePopup: 'Close popup',
       showQuotaSidebar: 'Sidebar quota view',
       quotaRefreshInterval: 'Refresh interval (sec)',
       quotaRefreshIntervalTip: 'Foreground polls while the window is visible (10–3600s); background polls while minimized or hidden (0 = pause, or 10–3600s).',
@@ -144,10 +154,20 @@ export function createPresentation() {
       showContextInFooterTip: '优先在官方用量圆环右侧显示当前对话的上下文环形与百分比（超过 70% 标红；找不到圆环时回退至右侧工具区最前或底栏最左侧）。',
       contextUsedTip: '上下文已用 {pct}%（{used} / {limit} tokens）',
       contextHighWarn: '上下文偏高',
+      showGitRemoteInFooter: '底栏显示远端分支按钮',
+      showGitRemoteInFooterTip: '在底栏模式选择按钮左侧显示「远端」，点击用默认浏览器打开当前会话的远端分支（无 Git 远端信息时自动隐藏）。',
+      gitRemoteLabel: '远端',
+      gitRemoteBranchTip: '打开远端分支：{ref}',
+      gitRemoteCommitTip: '打开远端提交：{ref}',
       showUsageActivity: '浮层显示 Token 活动',
       showUsageActivityTip: '在底栏额度浮层右侧横向展示本机 Token 统计与每日/每周热力图。',
       showModelUsage: '浮层显示按模型统计',
       showModelUsageTip: '在底栏额度浮层右侧横向展示按日/周/月的模型用量柱状图与占比。',
+      showQuotaTrend: '浮层显示剩余用量走势',
+      showQuotaTrendTip: '在底栏额度浮层右侧横向展示近 48 小时剩余额度折线图（空闲 ≥ 30 分钟自动压缩）。',
+      pinPopup: '置顶浮层',
+      unpinPopup: '取消置顶',
+      closePopup: '关闭浮层',
       showQuotaSidebar: '侧栏显示额度',
       quotaRefreshInterval: '额度刷新间隔（秒）',
       quotaRefreshIntervalTip: '窗口可见时按前台间隔拉取（10–3600 秒）；窗口最小化或隐藏时按后台间隔拉取（0 = 暂停，或 10–3600 秒）。',
@@ -259,10 +279,20 @@ export function createPresentation() {
       showContextInFooterTip: '優先在官方用量圓環右側顯示目前對話的上下文圓環與百分比（超過 70% 標紅；找不到圓環時退回右側工具區最前或底欄最左側）。',
       contextUsedTip: '上下文已用 {pct}%（{used} / {limit} tokens）',
       contextHighWarn: '上下文偏高',
+      showGitRemoteInFooter: '底欄顯示遠端分支按鈕',
+      showGitRemoteInFooterTip: '在底欄模式選擇按鈕左側顯示「遠端」，點擊用預設瀏覽器開啟目前對話的遠端分支（無 Git 遠端資訊時自動隱藏）。',
+      gitRemoteLabel: '遠端',
+      gitRemoteBranchTip: '開啟遠端分支：{ref}',
+      gitRemoteCommitTip: '開啟遠端提交：{ref}',
       showUsageActivity: '浮層顯示 Token 活動',
       showUsageActivityTip: '在底欄額度浮層右側橫向顯示本機 Token 統計與每日/每週熱力圖。',
       showModelUsage: '浮層顯示按模型統計',
       showModelUsageTip: '在底欄額度浮層右側橫向顯示按日/週/月的模型用量柱狀圖與佔比。',
+      showQuotaTrend: '浮層顯示剩餘用量走勢',
+      showQuotaTrendTip: '在底欄額度浮層右側橫向顯示近 48 小時剩餘額度折線圖（閒置 ≥ 30 分鐘自動壓縮）。',
+      pinPopup: '置頂浮層',
+      unpinPopup: '取消置頂',
+      closePopup: '關閉浮層',
       showQuotaSidebar: '側欄顯示額度',
       quotaRefreshInterval: '額度重新整理間隔（秒）',
       quotaRefreshIntervalTip: '視窗可見時按前景間隔拉取（10–3600 秒）；視窗最小化或隱藏時按背景間隔拉取（0 = 暫停，或 10–3600 秒）。',
@@ -588,10 +618,11 @@ export function createPresentation() {
       const buckets = sorted.map(b => {
         const label = formatBucketLabel(b, t);
         const labelKey = b.window === 'weekly' ? 'weekly' : b.window === '5h' ? 'fiveHours' : '';
-        const resetTime = typeof b.resetTime === 'string' ? b.resetTime : '';
-        const resetShort = formatReset(resetTime, prefs, now, langOverride);
         const clamped = Math.max(0, Math.min(1, Number(b.remainingFraction || 0)));
         const pctLeft = Math.round(clamped * 100);
+        const rawResetTime = typeof b.resetTime === 'string' ? b.resetTime : '';
+        const resetTime = b.window === '5h' && pctLeft >= 100 ? '' : rawResetTime;
+        const resetShort = formatReset(resetTime, prefs, now, langOverride);
         const isWeekly = b.window === 'weekly';
         const tone = quotaBucketTone(clamped, prefs, { window: b.window, dailyBurnPct: isWeekly ? dailyBurnWk : 0 });
         const color = toneColor(tone, prefs);
@@ -747,7 +778,7 @@ export function createPresentation() {
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   return {
-    version: 218,
+    version: 221,
     dictionaries, locale, systemLocale, detailLocale, apply, appearance, panelSurface, resolveFontStack,
     formatReset, formatTokens, escapeHtml, quotaTooltip, applyQuotaTooltips, quotaThresholds, quotaColors,
     hexToRgb, quotaTone, quotaBucketTone, toneColor, toneRgb, quotaColor, quotaRgb, makeRingSvg,
@@ -755,4 +786,4 @@ export function createPresentation() {
   };
 }
 
-export const getPresentationScript = () => `if (globalThis.__agyCapsulePresentation?.version !== 218) globalThis.__agyCapsulePresentation = (${createPresentation.toString()})();`;
+export const getPresentationScript = () => `if (globalThis.__agyCapsulePresentation?.version !== 221) globalThis.__agyCapsulePresentation = (${createPresentation.toString()})();`;

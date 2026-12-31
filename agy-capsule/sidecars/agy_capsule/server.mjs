@@ -8,6 +8,7 @@ import { createPresentation } from './ui.mjs';
 import { startDeckInjector } from './deck_injector.mjs';
 import { createQuotaScheduler, classifyQuotaFailure } from './quota_scheduler.mjs';
 import { createDailyWeeklyTracker } from './daily_weekly_usage.mjs';
+import { createQuotaHistoryStore } from './quota_history.mjs';
 import { createResetFeed } from './gemini_resets.mjs';
 import { createCdpNoticeManager } from './cdp_notice.mjs';
 import { installAsyncHostRoutes, installEpipeGuard } from './host_bridge.mjs';
@@ -17,10 +18,12 @@ import { startSelfReloadWatcher } from './reload.mjs';
 import { createUsageHistory } from './usage_history.mjs';
 import { createUsageArchive } from './usage_archive.mjs';
 import { readConversationUsage } from './usage_reader.mjs';
+import { openExternalUrl, resolveGitRemoteForUris } from './git_remote.mjs';
 
 const settingsStore = createSettingsStore();
 const presentation = createPresentation();
 const dailyWeeklyTracker = createDailyWeeklyTracker();
+const quotaHistoryStore = createQuotaHistoryStore();
 
 export function getNotifyText(shortcutState, prefs) {
   const t = presentation.dictionaries[prefs?.settingsLanguage] || presentation.dictionaries['zh-CN'];
@@ -110,7 +113,7 @@ async function refreshUsageHistory({ force = false } = {}) {
   return run;
 }
 
-const NO_QUOTA = { quotaGroups: [], dailyWeeklyBurn: {}, dailyWeeklyHistory: {}, cloudPaygo: false, hideQuota: false, quotaPaused: false, quotaStale: false, quotaStaleAt: null, quotaUpdatedAt: null, geminiResets: null, usageData: null };
+const NO_QUOTA = { quotaGroups: [], dailyWeeklyBurn: {}, dailyWeeklyHistory: {}, quotaHistory: null, cloudPaygo: false, hideQuota: false, quotaPaused: false, quotaStale: false, quotaStaleAt: null, quotaUpdatedAt: null, geminiResets: null, usageData: null };
 let cachedQuota = null;
 let cachedQuotaSig = '';
 let lastQuotaSuccessAt = 0;
@@ -171,7 +174,21 @@ async function loadQuotaOnce() {
       }
       lsVerifiedKey = lsKey;
       const groups = data?.response?.groups ?? data?.groups;
-      const quotaGroups = Array.isArray(groups) ? groups : [];
+      const quotaGroups = (Array.isArray(groups) ? groups : []).map(g => {
+        if (!g || !Array.isArray(g.buckets)) return g;
+        let changedBucket = false;
+        const buckets = g.buckets.map(b => {
+          if (b?.window === '5h' && Number.isFinite(Number(b?.remainingFraction))) {
+            const pctLeft = Math.round(Math.max(0, Math.min(1, Number(b.remainingFraction))) * 100);
+            if (pctLeft >= 100 && b.resetTime) {
+              changedBucket = true;
+              return { ...b, resetTime: '' };
+            }
+          }
+          return b;
+        });
+        return changedBucket ? { ...g, buckets } : g;
+      });
       let cloudPaygo = false;
       if (quotaGroups.length === 0) {
         cloudPaygo = cachedQuota?.cloudPaygo ?? false;
@@ -184,6 +201,7 @@ async function loadQuotaOnce() {
         } catch {}
       }
       const dailyWeeklyBurn = dailyWeeklyTracker.observe(quotaGroups);
+      quotaHistoryStore.observe(quotaGroups);
       const nextQuota = { quotaGroups, dailyWeeklyBurn, cloudPaygo, hideQuota: quotaGroups.length === 0 };
       const nextSig = JSON.stringify(nextQuota);
       const changed = cachedQuota === null || nextSig !== cachedQuotaSig;
@@ -242,12 +260,14 @@ function buildQuotaPayload(prefs = settingsStore.read(), surface = 'deck') {
   const includeUsage = surface === 'deck' && usageEnabled(prefs);
   if (includeUsage) void refreshUsageHistory();
   const usageData = includeUsage ? cachedUsageData : null;
+  const quotaHistory = surface === 'deck' && prefs.showQuotaTrend !== false ? quotaHistoryStore.snapshot() : null;
   if (!cachedQuota) {
     return {
       prefs,
       quotaGroups: [],
       dailyWeeklyBurn,
       dailyWeeklyHistory,
+      quotaHistory,
       cloudPaygo: false,
       hideQuota: false,
       quotaPaused: state.paused,
@@ -263,6 +283,7 @@ function buildQuotaPayload(prefs = settingsStore.read(), surface = 'deck') {
     quotaGroups: cachedQuota.quotaGroups,
     dailyWeeklyBurn,
     dailyWeeklyHistory,
+    quotaHistory,
     cloudPaygo: cachedQuota.cloudPaygo,
     hideQuota: cachedQuota.hideQuota,
     quotaPaused: state.paused,
@@ -403,6 +424,8 @@ if (isMain && (process.env.ANTIGRAVITY_LS_ADDRESS || process.env.ANTIGRAVITY_SID
       }
     },
     onManualQuotaRefresh: triggerManualRefresh,
+    resolveGitRemote: resolveGitRemoteForUris,
+    onOpenExternalUrl: (url, allowedUrls) => openExternalUrl(url, allowedUrls),
   });
   void injector.tick();
 

@@ -8,6 +8,7 @@ import { loopbackFetch } from './loopback_fetch.mjs';
 import { resetHeader } from './gemini_resets.mjs';
 import { createPresentation, getPresentationScript } from './ui.mjs';
 import { createUsagePresentation } from './usage_ui.mjs';
+import { createQuotaTrendPresentation } from './quota_trend_ui.mjs';
 
 const { dictionaries, systemLocale, detailLocale, escapeHtml, appearance, quotaView, quotaStaleNote, makeRingSvg } = createPresentation();
 
@@ -155,7 +156,7 @@ export function findContextMountTarget(footerLeft) {
       return anchor;
     };
     const isRingSvg = svg => {
-      if (!svg || svg.closest?.('[data-agy-capsule-ctx]')) return false;
+      if (!svg || svg.closest?.('[data-agy-capsule-ctx], [data-agy-capsule-git-remote]')) return false;
       const circles = Array.from(svg.querySelectorAll?.('circle') || []);
       if (circles.length >= 2) return true;
       return circles.some(c => Boolean(c.getAttribute?.('stroke-dasharray') || c.style?.strokeDasharray));
@@ -169,7 +170,7 @@ export function findContextMountTarget(footerLeft) {
     }
     const hintRe = /(?:context|usage|quota|用量|上下文)/i;
     for (const btn of root.querySelectorAll('button, [role="button"]')) {
-      if (btn.closest?.('[data-agy-capsule-ctx]')) continue;
+      if (btn.closest?.('[data-agy-capsule-ctx], [data-agy-capsule-git-remote]')) continue;
       const label = [
         btn.getAttribute?.('aria-label'),
         btn.getAttribute?.('title'),
@@ -186,7 +187,7 @@ export function findContextMountTarget(footerLeft) {
   };
 
   const candidates = Array.from(footer.children || [])
-    .filter(el => el !== footerLeft && !el.hasAttribute?.('data-agy-capsule-ctx') && isVisible(el))
+    .filter(el => el !== footerLeft && !el.hasAttribute?.('data-agy-capsule-ctx') && !el.hasAttribute?.('data-agy-capsule-git-remote') && isVisible(el))
     .map(el => ({ el, right: el.getBoundingClientRect().right }))
     .sort((a, b) => b.right - a.right);
   const rightmost = candidates[0]?.el;
@@ -440,6 +441,303 @@ export function mountContextBadge(footerLeft, view, primary, d, existingHost = n
   return ctxHost;
 }
 
+export function conversationFolders(state) {
+  const slice = state?.trajectorySlice;
+  if (!slice || slice.conversationId !== state?.conversationId) return [];
+  const meta = slice.metadata || {};
+  const list = [];
+  if (Array.isArray(meta.workspaces)) {
+    for (const ws of meta.workspaces) {
+      if (ws?.workspaceFolderAbsoluteUri) list.push(ws.workspaceFolderAbsoluteUri);
+      if (ws?.gitRootAbsoluteUri) list.push(ws.gitRootAbsoluteUri);
+    }
+  }
+  if (Array.isArray(meta.workspaceUris)) {
+    for (const uri of meta.workspaceUris) list.push(uri);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const raw of list) {
+    if (typeof raw !== 'string' || !raw.startsWith('file:')) continue;
+    if (seen.has(raw)) continue;
+    seen.add(raw);
+    out.push(raw);
+  }
+  return out;
+}
+
+export function readConversationWorkspaceUris(footer, view = null, primary = false) {
+  const conversationId = conversationIdOf(view) || (primary ? conversationIdFromPath(globalThis.location?.pathname) : '');
+  if (!conversationId) return { conversationId: '', uris: [] };
+  const state = readConversationState(footer, conversationId);
+  return { conversationId, uris: conversationFolders(state) };
+}
+
+export function findGitRemoteMountTarget(footerLeft) {
+  const footer = footerLeft?.parentElement;
+  if (!footer) return null;
+  const isHorizontalFlex = el => {
+    if (!el) return false;
+    const st = getComputedStyle(el);
+    return typeof st.display === 'string' && st.display.includes('flex') && !String(st.flexDirection || '').startsWith('column');
+  };
+  const isVisible = el => {
+    if (!el) return false;
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const isOwn = el => Boolean(el?.closest?.('[data-agy-capsule-ctx], [data-agy-capsule-git-remote], [data-agy-capsule-main]'));
+  const normalizeAnchor = (el, stopAt) => {
+    let anchor = el?.closest?.('button, [role="button"]') || el;
+    if (!anchor || anchor === stopAt) return null;
+    let parent = anchor.parentElement;
+    while (parent && parent !== stopAt && parent.children?.length === 1 && isHorizontalFlex(parent.parentElement)) {
+      anchor = parent;
+      parent = anchor.parentElement;
+    }
+    return anchor.parentElement && isHorizontalFlex(anchor.parentElement) ? anchor : null;
+  };
+
+  // 1. 优先精准定位原生权限/模式按钮（[data-testid="permissions-selector-trigger"]）
+  for (const el of footer.querySelectorAll('[data-testid="permissions-selector-trigger"]')) {
+    if (isOwn(el) || !isVisible(el)) continue;
+    const anchor = normalizeAnchor(el, footer);
+    if (anchor) return { container: anchor.parentElement, anchor, refBtn: el };
+  }
+
+  // 2. 回退：在右侧最右可见容器内按文本匹配权限/模式按钮
+  const candidates = Array.from(footer.children || [])
+    .filter(el => el !== footerLeft && !isOwn(el) && isVisible(el))
+    .map(el => ({ el, right: el.getBoundingClientRect().right }))
+    .sort((a, b) => b.right - a.right);
+  const rightmost = candidates[0]?.el;
+  if (rightmost) {
+    const modeRe = /^(?:极速|極速|快速|规划|規劃|自动|自動|Fast|Turbo|Planning|Auto|Safe|Review)/i;
+    for (const btn of rightmost.querySelectorAll('button, [role="button"]')) {
+      if (isOwn(btn) || !isVisible(btn)) continue;
+      if (btn.classList?.contains('dk-native-ctx-merged')) continue;
+      const text = String(btn.textContent || '').trim();
+      if (modeRe.test(text)) {
+        const anchor = normalizeAnchor(btn, rightmost) || normalizeAnchor(btn, footer);
+        if (anchor) return { container: anchor.parentElement, anchor, refBtn: btn };
+      }
+    }
+    // 3. 回退：右侧水平 flex 容器中第一个非上下文圆环按钮之前
+    if (isHorizontalFlex(rightmost)) {
+      const ctxHintRe = /(?:context|usage|quota|用量|上下文)/i;
+      const firstNormal = Array.from(rightmost.children || []).find(child => {
+        if (isOwn(child) || !isVisible(child)) return false;
+        if (child.classList?.contains('dk-native-ctx-merged') || child.querySelector?.('.dk-native-ctx-merged')) return false;
+        const label = [child.getAttribute?.('aria-label'), child.getAttribute?.('title'), child.getAttribute?.('data-testid')].filter(Boolean).join(' ');
+        if (ctxHintRe.test(label)) return false;
+        return true;
+      });
+      if (firstNormal) return { container: rightmost, anchor: firstNormal, refBtn: firstNormal.matches?.('button, [role="button"]') ? firstNormal : firstNormal.querySelector?.('button, [role="button"]') || null };
+      return { container: rightmost, anchor: null, refBtn: null };
+    }
+  }
+  return null;
+}
+
+export function mountGitRemoteButton(footerLeft, view, primary, d, existingHost = null) {
+  const prefs = d?.prefs || {};
+  if (prefs.showGitRemoteInFooter === false) {
+    if (existingHost) existingHost.remove();
+    return null;
+  }
+  const conversationId = conversationIdOf(view) || (primary ? conversationIdFromPath(globalThis.location?.pathname) : '');
+  const remote = conversationId && d?.gitRemotes && typeof d.gitRemotes === 'object' ? d.gitRemotes[conversationId] : null;
+  if (!remote?.url) {
+    if (existingHost) {
+      existingHost._remoteUrl = '';
+      existingHost.hidden = true;
+    }
+    return existingHost;
+  }
+
+  const target = findGitRemoteMountTarget(footerLeft);
+  if (!target?.container) {
+    if (existingHost) existingHost.hidden = true;
+    return existingHost;
+  }
+  const { container, anchor, refBtn } = target;
+
+  let remoteHost = existingHost;
+  if (remoteHost && remoteHost.dataset.instanceTs !== String(d.instanceTs)) {
+    remoteHost.remove();
+    remoteHost = null;
+  }
+  let shadow;
+  if (!remoteHost) {
+    remoteHost = document.createElement('div');
+    remoteHost.dataset.agyCapsuleGitRemote = 'true';
+    remoteHost.dataset.instanceTs = String(d.instanceTs);
+    shadow = remoteHost.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `
+      <style>
+        :host {
+          display: inline-flex;
+          align-items: center;
+          flex-shrink: 0;
+        }
+        :host([hidden]) {
+          display: none !important;
+        }
+        .dk-remote-btn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 5px;
+          height: var(--agy-remote-height, 28px);
+          padding: 0 7px;
+          border: none;
+          border-radius: var(--agy-remote-radius, 6px);
+          background: transparent;
+          color: var(--agy-remote-color, var(--muted-foreground, #6b7280));
+          font-family: var(--agy-remote-font-family, system-ui, -apple-system, sans-serif);
+          font-size: var(--agy-remote-font-size, 13px);
+          font-weight: var(--agy-remote-font-weight, 400);
+          line-height: 1;
+          white-space: nowrap;
+          flex-shrink: 0;
+          cursor: pointer;
+          user-select: none;
+          box-sizing: border-box;
+          transition: background-color 120ms ease, color 120ms ease;
+        }
+        .dk-remote-btn:hover {
+          background: rgba(142, 142, 147, 0.14);
+          color: var(--foreground, var(--agy-remote-color, inherit));
+        }
+        .dk-remote-btn:active {
+          background: rgba(142, 142, 147, 0.22);
+        }
+        .dk-remote-btn:focus-visible {
+          outline: 1.5px solid rgba(96, 165, 250, 0.7);
+          outline-offset: 1px;
+        }
+        .dk-remote-icon {
+          width: 15px;
+          height: 15px;
+          flex-shrink: 0;
+          display: block;
+        }
+        .dk-remote-label {
+          display: inline-block;
+          line-height: 1;
+        }
+      </style>
+      <button type="button" class="dk-remote-btn" data-el="btn">
+        <svg class="dk-remote-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.25" fill="currentColor" fill-opacity="0.12"/>
+          <path d="M12 2.75c-.3 1.4.2 2.4-.5 3.4-.6.9-1.9 1-2.1 2.2-.2 1 .8 1.5.5 2.4-.3.9-1.5 1.1-2.1 2-.5.8-.3 1.9.3 2.5.7.7 1.7.6 2.3 1.4.5.7.3 1.9.8 2.8.3.6.9 1.1 1.6 1.3"/>
+          <path d="M17.2 4.3c-.6.8-.9 1.7-.7 2.5.3.9 1.3 1.2 1.8 2 .4.7.2 1.6-.4 2.2-.5.5-1.4.7-1.6 1.4-.3.8.5 1.7.1 2.5-.3.6-1.1 1-1.3 1.7"/>
+        </svg>
+        <span class="dk-remote-label" data-el="label"></span>
+      </button>
+    `;
+    const btn = shadow.querySelector('[data-el="btn"]');
+    let lastClickAt = 0;
+    btn?.addEventListener('click', event => {
+      event.stopPropagation();
+      event.preventDefault();
+      const targetUrl = remoteHost._remoteUrl;
+      if (!targetUrl) return;
+      const now = Date.now();
+      if (now - lastClickAt < 500) return;
+      lastClickAt = now;
+      try { window.__agyCapsuleOpenUrl?.(targetUrl); } catch {}
+    });
+  } else {
+    shadow = remoteHost.shadowRoot;
+  }
+
+  // 精准插入到目标（极速按钮）正左侧
+  if (anchor && anchor.parentElement === container) {
+    if (remoteHost.parentElement !== container || remoteHost.nextElementSibling !== anchor) {
+      container.insertBefore(remoteHost, anchor);
+    }
+  } else if (remoteHost.parentElement !== container) {
+    container.appendChild(remoteHost);
+  }
+  const containerGap = parseFloat(getComputedStyle(container).columnGap || getComputedStyle(container).gap || '0') || 0;
+  const wantMarginRight = containerGap <= 0 ? '4px' : '0px';
+  if (remoteHost.style.marginRight !== wantMarginRight) remoteHost.style.marginRight = wantMarginRight;
+  if (remoteHost.hidden) remoteHost.hidden = false;
+
+  remoteHost._remoteUrl = remote.url;
+
+  const btn = shadow?.querySelector('[data-el="btn"]');
+  if (!btn) return remoteHost;
+
+  // 同步相邻原生按钮的计算样式，使「远端」与「极速」融为一体
+  let fontFamily = '';
+  let fontSize = '';
+  let fontWeight = '';
+  let color = '';
+  let height = '';
+  let borderRadius = '';
+  if (refBtn) {
+    const cs = getComputedStyle(refBtn);
+    fontFamily = cs.fontFamily || '';
+    fontSize = cs.fontSize || '';
+    fontWeight = cs.fontWeight || '';
+    color = cs.color || '';
+    const refH = Math.round(refBtn.getBoundingClientRect().height);
+    if (refH >= 20 && refH <= 36) height = refH + 'px';
+    borderRadius = cs.borderRadius || '';
+  }
+
+  const presentation = globalThis.__agyCapsulePresentation;
+  const sysLang = presentation.systemLocale(prefs);
+  const sysDict = presentation.dictionaries[sysLang] || presentation.dictionaries['zh-CN'];
+  const detLang = presentation.detailLocale(prefs);
+  const detDict = presentation.dictionaries[detLang] || presentation.dictionaries['zh-CN'];
+  const labelText = sysDict.gitRemoteLabel || '远端';
+  const refDisplay = remote.detached ? String(remote.commit || '').slice(0, 7) : String(remote.branch || '');
+  const tipTpl = remote.detached
+    ? (detDict.gitRemoteCommitTip || 'Open remote commit: {ref}')
+    : (detDict.gitRemoteBranchTip || 'Open remote branch: {ref}');
+  const tipTitle = refDisplay ? tipTpl.replace('{ref}', refDisplay) : labelText;
+  const tip = `${tipTitle}\n${remote.url}`;
+
+  const sig = [
+    remote.url,
+    labelText,
+    tip,
+    fontFamily,
+    fontSize,
+    fontWeight,
+    color,
+    height,
+    borderRadius,
+  ].join('|');
+  if (remoteHost._lastRemoteSig === sig) return remoteHost;
+  remoteHost._lastRemoteSig = sig;
+
+  if (fontFamily) btn.style.setProperty('--agy-remote-font-family', fontFamily);
+  else btn.style.removeProperty('--agy-remote-font-family');
+  if (fontSize) btn.style.setProperty('--agy-remote-font-size', fontSize);
+  else btn.style.removeProperty('--agy-remote-font-size');
+  if (fontWeight) btn.style.setProperty('--agy-remote-font-weight', fontWeight);
+  else btn.style.removeProperty('--agy-remote-font-weight');
+  if (color) btn.style.setProperty('--agy-remote-color', color);
+  else btn.style.removeProperty('--agy-remote-color');
+  if (height) btn.style.setProperty('--agy-remote-height', height);
+  else btn.style.removeProperty('--agy-remote-height');
+  if (borderRadius && borderRadius !== '0px') btn.style.setProperty('--agy-remote-radius', borderRadius);
+  else btn.style.removeProperty('--agy-remote-radius');
+
+  const labelEl = btn.querySelector('[data-el="label"]');
+  if (labelEl && labelEl.textContent !== labelText) labelEl.textContent = labelText;
+  btn.title = tip;
+  btn.setAttribute('aria-label', tipTitle);
+
+  return remoteHost;
+}
+
 // 解析底栏左右两组额度池：
 // 左段始终锁定 Gemini 池（选细分 Gemini 模型时优先匹配，否则回退主 Gemini 池）；
 // 右段仅在当前选中 Claude / GPT 模型时动态附加显示（切回非 Claude/GPT 时自动隐藏）。
@@ -512,7 +810,11 @@ export function toView(d) {
   let quotaHtml = '<div class="dk-panel-content">';
   quotaHtml += '<div class="dk-pop-head">';
   quotaHtml += '<span class="dk-pop-stale">' + escapeHtml(staleNote) + '</span>';
+  quotaHtml += '<span class="dk-pop-actions">';
+  quotaHtml += '<button type="button" class="dk-pop-pin" data-action="pin" aria-pressed="false" aria-label="Pin popup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 1 1 0 0 1 1 1z"/></svg></button>';
   quotaHtml += '<button type="button" class="dk-pop-refresh" data-action="refresh" aria-label="Refresh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></button>';
+  quotaHtml += '<button type="button" class="dk-pop-close" data-action="close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>';
+  quotaHtml += '</span>';
   quotaHtml += '</div>';
   if (d.prefs?.showGeminiResets && quotaGroups.length) {
     quotaHtml += resetHeader(d.geminiResets, detailLang, escapeHtml, Date.now(), d.prefs.showGeminiResetsSource !== false);
@@ -548,6 +850,9 @@ export function toView(d) {
     quotaHtml,
     usageData: d.usageData ?? null,
     dailyWeeklyHistory: d.dailyWeeklyHistory || {},
+    quotaHistory: d.quotaHistory ?? null,
+    rawQuotaGroups: Array.isArray(d.quotaGroups) ? d.quotaGroups : [],
+    gitRemotes: d.gitRemotes || null,
     instanceTs: INSTANCE_TS,
   };
 }
@@ -868,14 +1173,14 @@ export function pageMount(d, options = null) {
           display: none;
           position: fixed;
           left: 0;
-          bottom: 48px;
+          top: auto;
+          bottom: auto;
           pointer-events: auto;
           box-sizing: border-box;
           min-width: 244px;
           max-width: min(340px, calc(100vw - 16px));
           max-height: calc(100vh - 20px);
-          overflow-x: auto;
-          overflow-y: auto;
+          overflow: hidden;
           border-radius: 10px;
           border: 1px solid var(--agy-panel-border, rgba(142, 142, 147, 0.26));
           background: var(--agy-panel-bg, #ffffff);
@@ -883,10 +1188,135 @@ export function pageMount(d, options = null) {
           backdrop-filter: var(--agy-panel-blur, none);
           color: var(--agy-panel-fg, var(--pop-fg));
           box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
-          padding: var(--agy-pad-y, 8px) var(--agy-pad-x, 10px);
+          padding: 0;
           font-size: 12px;
           line-height: 1.4;
           cursor: default;
+        }
+        #deck-pop-root .dk-pop-scroll {
+          box-sizing: border-box;
+          width: 100%;
+          max-height: calc(100vh - 20px);
+          overflow-x: auto;
+          overflow-y: auto;
+          padding: var(--agy-pad-y, 8px) var(--agy-pad-x, 10px);
+        }
+        #deck-pop-root .dk-pop-actions {
+          display: inline-flex;
+          align-items: center;
+          gap: 2px;
+          flex-shrink: 0;
+        }
+        #deck-pop-root .dk-pop-pin {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 20px;
+          height: 20px;
+          padding: 0;
+          border: 1px solid transparent;
+          border-radius: 4px;
+          background: transparent;
+          color: var(--pop-muted);
+          cursor: pointer;
+          transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease, transform 120ms ease;
+        }
+        #deck-pop-root .dk-pop-pin:hover {
+          background: rgba(142, 142, 147, 0.18);
+          color: var(--agy-panel-fg, inherit);
+        }
+        #deck-pop-root .dk-pop-pin[aria-pressed="true"] {
+          background: color-mix(in srgb, #388bfd 16%, transparent);
+          border-color: color-mix(in srgb, #388bfd 42%, transparent);
+          color: #388bfd;
+        }
+        #deck-pop-root .dk-pop-pin svg {
+          width: 12px;
+          height: 12px;
+          transition: transform 140ms ease;
+        }
+        #deck-pop-root .dk-pop-close {
+          display: none;
+          align-items: center;
+          justify-content: center;
+          width: 20px;
+          height: 20px;
+          padding: 0;
+          border: 1px solid transparent;
+          border-radius: 4px;
+          background: transparent;
+          color: var(--pop-muted);
+          cursor: pointer;
+          transition: background-color 120ms ease, color 120ms ease;
+        }
+        #deck-pop-root[data-sticky="true"] .dk-pop-close {
+          display: inline-flex;
+        }
+        #deck-pop-root .dk-pop-close:hover {
+          background: rgba(142, 142, 147, 0.18);
+          color: var(--agy-panel-fg, inherit);
+        }
+        #deck-pop-root .dk-pop-close svg {
+          width: 12px;
+          height: 12px;
+        }
+        #deck-pop-root .dk-pop-pin[aria-pressed="false"] svg {
+          transform: rotate(35deg);
+        }
+        #deck-pop-root[data-sticky="true"] .dk-pop {
+          cursor: grab;
+        }
+        #deck-pop-root[data-dragging="true"] .dk-pop {
+          cursor: grabbing;
+        }
+        #deck-pop-root[data-resizing="true"] {
+          user-select: none;
+        }
+        #deck-pop-root[data-sticky="true"] .dk-pop[data-resized="true"] {
+          max-width: calc(100vw - 16px);
+          max-height: calc(100vh - 16px);
+        }
+        #deck-pop-root[data-sticky="true"] .dk-pop[data-resized="true"] .dk-pop-scroll {
+          height: 100%;
+          max-height: none;
+        }
+        #deck-pop-root[data-sticky="true"] .dk-pop[data-resized="true"] .dk-pop-cols {
+          min-height: 100%;
+        }
+        #deck-pop-root .dk-pop-resize {
+          display: none;
+          position: absolute;
+          z-index: 8;
+          touch-action: none;
+        }
+        #deck-pop-root[data-sticky="true"] .dk-pop-resize {
+          display: block;
+        }
+        #deck-pop-root .dk-pop-resize-n { top: 0; left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+        #deck-pop-root .dk-pop-resize-s { bottom: 0; left: 10px; right: 14px; height: 5px; cursor: ns-resize; }
+        #deck-pop-root .dk-pop-resize-e { top: 10px; right: 0; bottom: 14px; width: 5px; cursor: ew-resize; }
+        #deck-pop-root .dk-pop-resize-w { top: 10px; left: 0; bottom: 10px; width: 5px; cursor: ew-resize; }
+        #deck-pop-root .dk-pop-resize-nw { top: 0; left: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+        #deck-pop-root .dk-pop-resize-ne { top: 0; right: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+        #deck-pop-root .dk-pop-resize-sw { bottom: 0; left: 0; width: 10px; height: 10px; cursor: nesw-resize; }
+        #deck-pop-root .dk-pop-resize-se {
+          bottom: 0;
+          right: 0;
+          width: 14px;
+          height: 14px;
+          cursor: nwse-resize;
+          color: var(--pop-muted);
+          opacity: 0.42;
+          transition: opacity 120ms ease;
+        }
+        #deck-pop-root .dk-pop-resize-se:hover {
+          opacity: 0.85;
+        }
+        #deck-pop-root .dk-pop-resize-se svg {
+          display: block;
+          width: 10px;
+          height: 10px;
+          margin: 2px 0 0 2px;
         }
         #deck-pop-root .dk-pop[data-cols="2"] {
           width: min(600px, calc(100vw - 16px));
@@ -894,6 +1324,10 @@ export function pageMount(d, options = null) {
         }
         #deck-pop-root .dk-pop[data-cols="3"] {
           width: min(936px, calc(100vw - 16px));
+          max-width: calc(100vw - 16px);
+        }
+        #deck-pop-root .dk-pop[data-cols="4"] {
+          width: min(1256px, calc(100vw - 16px));
           max-width: calc(100vw - 16px);
         }
         #deck-pop-root .dk-pop-cols {
@@ -907,6 +1341,77 @@ export function pageMount(d, options = null) {
         }
         #deck-pop-root .dk-pop[data-cols="3"] .dk-pop-cols {
           grid-template-columns: minmax(215px, 236px) minmax(290px, 1fr) minmax(290px, 1fr);
+        }
+        #deck-pop-root .dk-pop[data-cols="4"] .dk-pop-cols {
+          grid-template-columns: minmax(215px, 236px) minmax(290px, 1fr) minmax(290px, 1fr) minmax(300px, 1fr);
+        }
+        #deck-pop-root .trend-svg-wrap {
+          flex: 1 1 auto;
+          min-height: 152px;
+          display: flex;
+          align-items: stretch;
+          cursor: grab;
+          touch-action: none;
+          user-select: none;
+        }
+        #deck-pop-root .trend-svg-wrap[data-panning="true"] {
+          cursor: grabbing;
+        }
+        #deck-pop-root .trend-svg {
+          width: 100%;
+          height: 100%;
+          display: block;
+          color: var(--foreground);
+          overflow: visible;
+        }
+        #deck-pop-root .trend-legend {
+          justify-content: flex-start;
+        }
+        #deck-pop-root .trend-legend-items {
+          display: inline-flex;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+        #deck-pop-root .trend-legend-item {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+        }
+        #deck-pop-root .trend-swatch {
+          display: inline-block;
+          width: 10px;
+          height: 3px;
+          border-radius: 2px;
+        }
+        #deck-pop-root .trend-swatch-dash {
+          display: inline-block;
+          width: 12px;
+          height: 0;
+          border-top: 1.5px dashed currentColor;
+          opacity: 0.55;
+        }
+        #deck-pop-root .trend-zoom-badge {
+          flex: none;
+          margin-left: auto;
+          padding: 1px 5px;
+          border: 0;
+          border-radius: 4px;
+          background: var(--pop-subtle);
+          color: var(--muted-foreground);
+          font: inherit;
+          font-size: 10px;
+          line-height: 15px;
+          font-variant-numeric: tabular-nums;
+          cursor: pointer;
+        }
+        #deck-pop-root .trend-zoom-badge:hover,
+        #deck-pop-root .trend-zoom-badge[data-active="true"] {
+          color: var(--foreground);
+          background: color-mix(in srgb, #388bfd 16%, transparent);
+        }
+        #deck-pop-root .trend-zoom-badge + .usage-nav-latest {
+          margin-left: 2px;
         }
         #deck-pop-root .dk-pop-col {
           min-width: 0;
@@ -966,15 +1471,28 @@ export function pageMount(d, options = null) {
         #deck-pop-root .usage-range-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         #deck-pop-root .usage-range-caret { flex: none; font-size: 9px; opacity: .7; transition: transform .14s ease; }
         #deck-pop-root .usage-range[aria-expanded="true"] .usage-range-caret { transform: rotate(180deg); }
+        #deck-pop-root .usage-nav-latest { flex: none; margin-left: auto; padding: 1px 6px; border: 0; border-radius: 4px; background: var(--pop-subtle); color: var(--foreground); font: inherit; font-size: 10.5px; line-height: 16px; cursor: pointer; }
+        #deck-pop-root .usage-nav-latest:hover { background: color-mix(in srgb, var(--foreground) 14%, transparent); }
+        #deck-pop-root .usage-selected-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 18px; padding-bottom: 4px; border-bottom: 1px solid var(--pop-line); font-size: 11px; }
+        #deck-pop-root .usage-selected-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--foreground); }
+        #deck-pop-root .usage-selected-head .usage-nav-total { border-radius: 4px; padding: 0 2px; }
         #deck-pop-root .usage-nav-total { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; margin-left: auto; white-space: nowrap; color: var(--foreground); }
         #deck-pop-root .usage-bars { display: flex; gap: 3px; height: 72px; margin-bottom: 14px; border-bottom: 1px solid var(--pop-line); }
-        #deck-pop-root .usage-bar { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; }
+        #deck-pop-root .usage-bar { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; border: 0; padding: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
         #deck-pop-root .usage-bar-stack { display: flex; flex-direction: column-reverse; width: 100%; max-width: 16px; min-height: 2px; border-radius: 2px 2px 0 0; overflow: hidden; }
+        #deck-pop-root .usage-bars[data-has-selection="true"] .usage-bar:not([data-selected="true"]) .usage-bar-stack { opacity: 0.45; transition: opacity .12s ease; }
+        #deck-pop-root .usage-bars[data-has-selection="true"] .usage-bar:not([data-selected="true"]):hover .usage-bar-stack { opacity: 0.85; }
+        #deck-pop-root .usage-bar[data-selected="true"] { background: color-mix(in srgb, #388bfd 14%, transparent); box-shadow: inset 0 -2px 0 #388bfd; }
+        #deck-pop-root .usage-bar[data-selected="true"]:hover, #deck-pop-root .usage-bar[data-selected="true"][data-tip-active] { background: color-mix(in srgb, #388bfd 20%, transparent); }
+        #deck-pop-root .usage-bar[data-selected="true"] .usage-bar-x { color: var(--foreground); font-weight: 600; }
+        #deck-pop-root .usage-bar:focus-visible { outline: 1.5px solid #388bfd; outline-offset: -1px; }
         #deck-pop-root .usage-bar-x { position: absolute; top: 100%; left: 50%; transform: translateX(-50%); font-size: 9.5px; line-height: 14px; white-space: nowrap; color: var(--muted-foreground); }
         #deck-pop-root .usage-models { display: flex; flex-direction: column; gap: var(--agy-row-gap, 4px); }
         #deck-pop-root .usage-model { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto; align-items: center; column-gap: 8px; border-radius: 4px; padding: 1px 2px; }
         #deck-pop-root .usage-dot { width: 10px; height: 10px; border-radius: 3px; }
-        #deck-pop-root .usage-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #deck-pop-root .usage-model-name { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; }
+        #deck-pop-root .usage-model-family { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #deck-pop-root .usage-model-tier { flex: none; padding: 0 5px; border-radius: 4px; background: var(--pop-subtle); color: var(--muted-foreground); font-size: 10px; line-height: 15px; font-weight: 500; white-space: nowrap; }
         #deck-pop-root .usage-model-share { min-width: 30px; text-align: right; color: var(--muted-foreground); }
         #deck-pop-root .usage-model-tokens { min-width: 40px; text-align: right; white-space: nowrap; font-weight: 500; color: var(--foreground); }
         #deck-pop-root .usage-title[data-usage-tip] { cursor: help; }
@@ -1065,6 +1583,10 @@ export function pageMount(d, options = null) {
         #deck-pop-root .dk-pop-stale {
           font-size: 11px;
           color: var(--pop-muted);
+          min-width: 0;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
         }
         #deck-pop-root .dk-pop-refresh {
           display: inline-flex;
@@ -1187,10 +1709,26 @@ export function pageMount(d, options = null) {
         }
       </style>
       <div class="dk-pop dk-quota-pop" data-el="quotaPop" data-cols="1">
-        <div class="dk-pop-cols" data-el="popCols">
-          <div class="dk-pop-col dk-pop-col-quota" data-el="quotaCol"></div>
-          <div class="dk-pop-col dk-pop-col-usage usage-block" data-usage-block="activity" hidden></div>
-          <div class="dk-pop-col dk-pop-col-usage usage-block" data-usage-block="models" hidden></div>
+        <div class="dk-pop-scroll" data-el="popScroll">
+          <div class="dk-pop-cols" data-el="popCols">
+            <div class="dk-pop-col dk-pop-col-quota" data-el="quotaCol"></div>
+            <div class="dk-pop-col dk-pop-col-usage usage-block" data-usage-block="activity" hidden></div>
+            <div class="dk-pop-col dk-pop-col-usage usage-block" data-usage-block="models" hidden></div>
+            <div class="dk-pop-col dk-pop-col-usage usage-block" data-usage-block="trend" hidden></div>
+          </div>
+        </div>
+        <div class="dk-pop-resize dk-pop-resize-n" data-resize="n"></div>
+        <div class="dk-pop-resize dk-pop-resize-s" data-resize="s"></div>
+        <div class="dk-pop-resize dk-pop-resize-e" data-resize="e"></div>
+        <div class="dk-pop-resize dk-pop-resize-w" data-resize="w"></div>
+        <div class="dk-pop-resize dk-pop-resize-nw" data-resize="nw"></div>
+        <div class="dk-pop-resize dk-pop-resize-ne" data-resize="ne"></div>
+        <div class="dk-pop-resize dk-pop-resize-sw" data-resize="sw"></div>
+        <div class="dk-pop-resize dk-pop-resize-se" data-resize="se" title="拖拽调整大小 · 双击恢复默认">
+          <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+            <line x1="9" y1="3" x2="3" y2="9"/>
+            <line x1="9" y1="6.5" x2="6.5" y2="9"/>
+          </svg>
         </div>
       </div>
       <div class="usage-calendar" data-el="usageCal" role="dialog" aria-modal="false" hidden></div>
@@ -1236,9 +1774,126 @@ export function pageMount(d, options = null) {
     let closeTimer = null;
 
     const usageUi = createUsagePresentation(presentation.formatTokens, presentation.escapeHtml);
+    const trendUi = createQuotaTrendPresentation(presentation.escapeHtml);
     const usageState = root._usageState = {
-      ui: usageUi, scale: 'day', period: 'day', anchor: null, calendarOpen: false, calendarCursor: null,
-      keys: { activity: null, models: null }, tipTarget: null, data: null, dailyWeeklyHistory: null, prefs: null, language: 'zh-CN',
+      ui: usageUi, scale: 'day', period: 'day', anchor: null, selected: null, calendarOpen: false, calendarCursor: null,
+      keys: { activity: null, models: null, trend: null }, tipTarget: null, data: null, dailyWeeklyHistory: null, prefs: null, language: 'zh-CN',
+    };
+    const TREND_ZOOM_HOURS = [0.5, 1, 2, 4, 6, 12, 24, 48, 72, 120, 168];
+    const TREND_ZOOM_KEY = 'agy_capsule_trend_zoom_v1';
+    const readTrendZoom = () => {
+      try {
+        const val = Number(localStorage.getItem(TREND_ZOOM_KEY));
+        if (TREND_ZOOM_HOURS.includes(val)) return val;
+      } catch {}
+      return 48;
+    };
+    const writeTrendZoom = (hours) => {
+      try { localStorage.setItem(TREND_ZOOM_KEY, String(hours)); } catch {}
+    };
+    const trendState = root._trendState = {
+      ui: trendUi, pool: null, windowEndMs: null, windowHours: readTrendZoom(), lastWheelZoomAt: 0, history: null, quotaGroups: [], view: null, panning: false,
+    };
+    const PIN_STORAGE_KEY = 'agy_capsule_pop_pin_v1';
+    const POP_MIN_W = 260;
+    const POP_MIN_H = 160;
+    const readPinPrefs = () => {
+      try {
+        const raw = JSON.parse(localStorage.getItem(PIN_STORAGE_KEY) || 'null');
+        if (!raw || typeof raw !== 'object') return { pinned: false, x: null, y: null, w: null, h: null };
+        const x = Number.isFinite(Number(raw.x)) ? Math.round(Number(raw.x)) : null;
+        const y = Number.isFinite(Number(raw.y)) ? Math.round(Number(raw.y)) : null;
+        const w = Number.isFinite(Number(raw.w)) && Number(raw.w) >= POP_MIN_W ? Math.round(Number(raw.w)) : null;
+        const h = Number.isFinite(Number(raw.h)) && Number(raw.h) >= POP_MIN_H ? Math.round(Number(raw.h)) : null;
+        return { pinned: raw.pinned === true, x, y, w, h };
+      } catch {
+        return { pinned: false, x: null, y: null, w: null, h: null };
+      }
+    };
+    const writePinPrefs = (next) => {
+      try {
+        localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify({
+          pinned: Boolean(next?.pinned),
+          x: Number.isFinite(Number(next?.x)) ? Math.round(Number(next.x)) : null,
+          y: Number.isFinite(Number(next?.y)) ? Math.round(Number(next.y)) : null,
+          w: Number.isFinite(Number(next?.w)) && Number(next.w) >= POP_MIN_W ? Math.round(Number(next.w)) : null,
+          h: Number.isFinite(Number(next?.h)) && Number(next.h) >= POP_MIN_H ? Math.round(Number(next.h)) : null,
+        }));
+      } catch {}
+    };
+    const pinState = root._pinState = { sticky: false, x: null, y: null, w: null, h: null, dragging: false, resizing: false };
+    const applyPopSize = () => {
+      if (pinState.sticky && pinState.w !== null && pinState.h !== null) {
+        const maxW = Math.max(POP_MIN_W, window.innerWidth - 16);
+        const maxH = Math.max(POP_MIN_H, window.innerHeight - 16);
+        pinState.w = Math.round(Math.max(POP_MIN_W, Math.min(maxW, pinState.w)));
+        pinState.h = Math.round(Math.max(POP_MIN_H, Math.min(maxH, pinState.h)));
+        pop.style.width = pinState.w + 'px';
+        pop.style.height = pinState.h + 'px';
+        pop.dataset.resized = 'true';
+      } else {
+        pop.style.width = '';
+        pop.style.height = '';
+        delete pop.dataset.resized;
+      }
+    };
+    const syncPinBtnUi = () => {
+      const lang = usageState.language || 'zh-CN';
+      const dict = presentation.dictionaries[lang] || presentation.dictionaries['zh-CN'];
+      popRoot.dataset.sticky = pinState.sticky ? 'true' : 'false';
+      const pinBtn = pop.querySelector('[data-action="pin"]');
+      if (pinBtn) {
+        pinBtn.setAttribute('aria-pressed', pinState.sticky ? 'true' : 'false');
+        const label = pinState.sticky ? (dict.unpinPopup || 'Unpin popup') : (dict.pinPopup || 'Pin popup');
+        pinBtn.title = label;
+        pinBtn.setAttribute('aria-label', label);
+      }
+      const closeBtn = pop.querySelector('[data-action="close"]');
+      if (closeBtn) {
+        const closeLabel = dict.closePopup || 'Close popup';
+        closeBtn.title = closeLabel;
+        closeBtn.setAttribute('aria-label', closeLabel);
+      }
+    };
+    root._syncPinBtnUi = syncPinBtnUi;
+
+    const showTipAtPoint = (spec, clientX, clientY) => {
+      if (!usageTipEl || !spec) return;
+      usageTipEl.innerHTML = usageUi.tooltipHtml(spec);
+      usageTipEl.hidden = false;
+      const box = usageTipEl.getBoundingClientRect();
+      const pad = 8, gap = 12;
+      const vw = window.innerWidth || 320, vh = window.innerHeight || 500;
+      let left = clientX + gap;
+      if (left + box.width > vw - pad) left = clientX - box.width - gap;
+      left = Math.max(pad, Math.min(vw - box.width - pad, left));
+      let top = clientY - box.height - gap;
+      if (top < pad) top = clientY + gap;
+      top = Math.max(pad, Math.min(vh - box.height - pad, top));
+      usageTipEl.style.left = Math.round(left) + 'px';
+      usageTipEl.style.top = Math.round(top) + 'px';
+    };
+    const hideTrendCursor = () => {
+      const cursor = pop.querySelector('[data-trend-cursor]');
+      const dot5h = pop.querySelector('[data-trend-dot-5h]');
+      const dotWk = pop.querySelector('[data-trend-dot-wk]');
+      if (cursor) cursor.style.display = 'none';
+      if (dot5h) dot5h.style.display = 'none';
+      if (dotWk) dotWk.style.display = 'none';
+    };
+    const syncTrendLinkForDay = (dayStr) => {
+      if (usageState.period !== 'day') return;
+      const today = usageUi.localDay(Date.now());
+      if (!dayStr || dayStr >= today) {
+        trendState.windowEndMs = null;
+        return;
+      }
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayStr));
+      if (!m) return;
+      const endMs = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 59, 999).getTime();
+      if (Number.isFinite(endMs)) {
+        trendState.windowEndMs = Math.min(Date.now(), endMs);
+      }
     };
 
     const hideUsageTip = () => {
@@ -1316,18 +1971,30 @@ export function pageMount(d, options = null) {
 
     const positionPop = () => {
       if (!popRoot.classList.contains('open') && !popRoot.classList.contains('pinned')) return;
-      const r = pill.getBoundingClientRect();
-      if (r.width <= 0 && r.height <= 0) return;
+      applyPopSize();
       const margin = 8;
       const pr = pop.getBoundingClientRect();
       const popW = pr.width || 250;
       const popH = pr.height || 180;
+      if (pinState.sticky && pinState.x !== null && pinState.y !== null) {
+        const left = Math.max(margin, Math.min(pinState.x, window.innerWidth - popW - margin));
+        const top = Math.max(margin, Math.min(pinState.y, window.innerHeight - popH - margin));
+        pinState.x = Math.round(left);
+        pinState.y = Math.round(top);
+        pop.style.bottom = 'auto';
+        pop.style.left = pinState.x + 'px';
+        pop.style.top = pinState.y + 'px';
+        if (usageState.calendarOpen) positionUsageCal();
+        return;
+      }
+      const r = pill.getBoundingClientRect();
+      if (r.width <= 0 && r.height <= 0) return;
       const bottom = Math.max(margin, window.innerHeight - r.top + 8);
       if (window.innerHeight - bottom - popH < margin) {
-        pop.style.bottom = '';
+        pop.style.bottom = 'auto';
         pop.style.top = margin + 'px';
       } else {
-        pop.style.top = '';
+        pop.style.top = 'auto';
         pop.style.bottom = Math.round(bottom) + 'px';
       }
       const left = Math.max(margin, Math.min(r.left, window.innerWidth - popW - margin));
@@ -1340,11 +2007,16 @@ export function pageMount(d, options = null) {
     const sameUsageKey = (prev, next) => Boolean(prev)
       && prev.data === next.data
       && prev.history === next.history
+      && prev.quotaGroups === next.quotaGroups
+      && prev.trendPool === next.trendPool
+      && prev.trendEndMs === next.trendEndMs
+      && prev.trendHours === next.trendHours
       && prev.today === next.today
       && prev.language === next.language
       && prev.scale === next.scale
       && prev.period === next.period
       && prev.anchor === next.anchor
+      && prev.selected === next.selected
       && prev.calendarOpen === next.calendarOpen
       && prev.showUnread === next.showUnread;
 
@@ -1352,7 +2024,8 @@ export function pageMount(d, options = null) {
       if (!force && !isPopVisible()) return;
       const showActivity = usageState.prefs?.showUsageActivity !== false;
       const showModels = usageState.prefs?.showModelUsage !== false;
-      const cols = 1 + (showActivity ? 1 : 0) + (showModels ? 1 : 0);
+      const showTrend = usageState.prefs?.showQuotaTrend !== false;
+      const cols = 1 + (showActivity ? 1 : 0) + (showModels ? 1 : 0) + (showTrend ? 1 : 0);
       pop.dataset.cols = String(cols);
       if (!showModels) closeUsageCal(false);
       const today = usageUi.localDay(Date.now());
@@ -1361,13 +2034,14 @@ export function pageMount(d, options = null) {
       const showUnread = !showActivity;
       const views = {
         activity: { ...common, scale: usageState.scale },
-        models: { ...common, period: usageState.period, anchor: usageState.anchor, calendarOpen: usageState.calendarOpen, showUnread, dailyWeeklyHistory: usageState.dailyWeeklyHistory },
+        models: { ...common, period: usageState.period, anchor: usageState.anchor, selected: usageState.selected, calendarOpen: usageState.calendarOpen, showUnread, dailyWeeklyHistory: usageState.dailyWeeklyHistory },
       };
       const keys = {
-        activity: { data: usageState.data, history: null, today, language, scale: usageState.scale, period: '', anchor: null, calendarOpen: false, showUnread: false },
-        models: { data: usageState.data, history: usageState.dailyWeeklyHistory, today, language, scale: '', period: usageState.period, anchor: usageState.anchor, calendarOpen: usageState.calendarOpen, showUnread },
+        activity: { data: usageState.data, history: null, quotaGroups: null, trendPool: null, trendEndMs: null, trendHours: 0, today, language, scale: usageState.scale, period: '', anchor: null, selected: null, calendarOpen: false, showUnread: false },
+        models: { data: usageState.data, history: usageState.dailyWeeklyHistory, quotaGroups: null, trendPool: null, trendEndMs: null, trendHours: 0, today, language, scale: '', period: usageState.period, anchor: usageState.anchor, selected: usageState.selected, calendarOpen: usageState.calendarOpen, showUnread },
+        trend: { data: null, history: trendState.history, quotaGroups: trendState.quotaGroups, trendPool: trendState.pool, trendEndMs: trendState.windowEndMs, trendHours: trendState.windowHours, today: trendState.windowEndMs === null ? Math.floor(Date.now() / 60000) : '', language, scale: '', period: '', anchor: null, selected: null, calendarOpen: false, showUnread: false },
       };
-      for (const [name, enabled] of [['activity', showActivity], ['models', showModels]]) {
+      for (const [name, enabled] of [['activity', showActivity], ['models', showModels], ['trend', showTrend]]) {
         const block = pop.querySelector(`[data-usage-block="${name}"]`);
         if (!block) continue;
         if (block.hidden === enabled) block.hidden = !enabled;
@@ -1375,10 +2049,23 @@ export function pageMount(d, options = null) {
         if (sameUsageKey(usageState.keys[name], keys[name])) continue;
         usageState.keys[name] = keys[name];
         hideUsageTip();
-        block.innerHTML = name === 'activity'
-          ? usageUi.activityHtml(usageState.data, views.activity)
-          : usageUi.modelsHtml(usageState.data, views.models);
+        if (name === 'activity') {
+          block.innerHTML = usageUi.activityHtml(usageState.data, views.activity);
+        } else if (name === 'models') {
+          block.innerHTML = usageUi.modelsHtml(usageState.data, views.models);
+        } else {
+          trendState.view = trendUi.buildTrendView(trendState.history, {
+            quotaGroups: trendState.quotaGroups,
+            pool: trendState.pool,
+            windowEndMs: trendState.windowEndMs,
+            now: Date.now(),
+            windowHours: trendState.windowHours,
+          });
+          trendState.pool = trendState.view.activePool;
+          block.innerHTML = trendUi.trendHtml(trendState.view, { language });
+        }
       }
+      syncPinBtnUi();
       if (usageState.calendarOpen) renderUsageCal();
       positionPop();
     };
@@ -1393,20 +2080,66 @@ export function pageMount(d, options = null) {
           if (popRefresh) popRefresh.title = root._popRefreshTip || '';
           if (root._popDetailLabels) presentation.applyQuotaTooltips(quotaCol, root._popDetailLabels);
         }
+        syncPinBtnUi();
         root._popQuotaDirty = false;
       }
       renderUsagePanels(true);
     };
     root._flushPopContent = flushPopContent;
 
-    const closePinned = () => {
+    const closePinned = (forceSticky = false) => {
+      if (pinState.sticky && !forceSticky) return;
       hideUsageTip();
+      hideTrendCursor();
       closeUsageCal(false);
+      if (forceSticky && pinState.sticky) {
+        pinState.sticky = false;
+        pinState.x = null;
+        pinState.y = null;
+        pinState.w = null;
+        pinState.h = null;
+        if (globalThis.__agyCapsuleStickyHost === host) globalThis.__agyCapsuleStickyHost = null;
+        writePinPrefs({ pinned: false, x: null, y: null, w: null, h: null });
+        applyPopSize();
+        syncPinBtnUi();
+      }
       grpQuota.classList.remove('pinned', 'open');
       popRoot.classList.remove('pinned', 'open');
       pill.setAttribute('aria-expanded', 'false');
     };
     root._closePinned = closePinned;
+
+    const activateSticky = (x = null, y = null, persist = true, w = null, h = null) => {
+      if (globalThis.__agyCapsuleStickyHost && globalThis.__agyCapsuleStickyHost !== host) {
+        globalThis.__agyCapsuleStickyHost._forceUnpin?.();
+      }
+      globalThis.__agyCapsuleStickyHost = host;
+      pinState.sticky = true;
+      if (Number.isFinite(w) && w >= POP_MIN_W && Number.isFinite(h) && h >= POP_MIN_H) {
+        pinState.w = Math.round(w);
+        pinState.h = Math.round(h);
+      }
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        pinState.x = Math.round(x);
+        pinState.y = Math.round(y);
+      } else if (pinState.x === null || pinState.y === null) {
+        const rect = pop.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          pinState.x = Math.round(rect.left);
+          pinState.y = Math.round(rect.top);
+        }
+      }
+      if (persist) writePinPrefs({ pinned: true, x: pinState.x, y: pinState.y, w: pinState.w, h: pinState.h });
+      grpQuota.classList.add('pinned', 'open');
+      popRoot.classList.add('pinned', 'open');
+      pill.setAttribute('aria-expanded', 'true');
+      applyPopSize();
+      syncPinBtnUi();
+      flushPopContent();
+      positionPop();
+      root._refreshCountdowns?.();
+    };
+    host._forceUnpin = () => closePinned(true);
 
     const openHover = () => {
       if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
@@ -1418,12 +2151,13 @@ export function pageMount(d, options = null) {
       root._refreshCountdowns?.();
     };
     const scheduleClose = () => {
-      if (grpQuota.classList.contains('pinned')) return;
+      if (pinState.sticky || grpQuota.classList.contains('pinned')) return;
       if (closeTimer) clearTimeout(closeTimer);
       closeTimer = setTimeout(() => {
         closeTimer = null;
-        if (!grpQuota.classList.contains('pinned')) {
+        if (!pinState.sticky && !grpQuota.classList.contains('pinned')) {
           hideUsageTip();
+          hideTrendCursor();
           closeUsageCal(false);
           grpQuota.classList.remove('open');
           popRoot.classList.remove('open');
@@ -1440,9 +2174,17 @@ export function pageMount(d, options = null) {
     usageCalEl?.addEventListener('mouseleave', scheduleClose);
     pill.addEventListener('click', event => {
       event.stopPropagation();
+      if (pinState.sticky) {
+        // 已置顶状态下点击底栏胶囊保持常驻，仅刷新显示与位置
+        flushPopContent();
+        positionPop();
+        root._refreshCountdowns?.();
+        return;
+      }
       const willPin = !grpQuota.classList.contains('pinned');
       if (!willPin) {
         hideUsageTip();
+        hideTrendCursor();
         closeUsageCal(false);
       }
       grpQuota.classList.toggle('pinned', willPin);
@@ -1495,24 +2237,62 @@ export function pageMount(d, options = null) {
       if (calControl.dataset.usageCalPick) {
         const picked = calControl.dataset.usageCalPick;
         usageState.anchor = picked >= today ? null : picked;
+        usageState.selected = null;
+        syncTrendLinkForDay(picked);
         closeUsageCal(false);
         renderUsagePanels();
         return;
       }
       if ('usageCalToday' in calControl.dataset) {
         usageState.anchor = null;
+        usageState.selected = null;
+        syncTrendLinkForDay(today);
         closeUsageCal(false);
         renderUsagePanels();
       }
     });
     pop.addEventListener('click', event => {
+      const closeTarget = event.target?.closest?.('[data-action="close"]');
+      if (closeTarget) {
+        event.stopPropagation();
+        closePinned(true);
+        return;
+      }
+      const pinTarget = event.target?.closest?.('[data-action="pin"]');
+      if (pinTarget) {
+        event.stopPropagation();
+        if (pinState.sticky) {
+          closePinned(true);
+        } else {
+          activateSticky();
+        }
+        return;
+      }
       const target = event.target?.closest?.('[data-action="refresh"]');
       if (target) {
         event.stopPropagation();
         fireRefresh(target);
         return;
       }
-      const control = event.target?.closest?.('[data-usage-scale], [data-usage-period], [data-usage-shift], [data-usage-calendar-toggle]');
+      const trendCtrl = event.target?.closest?.('[data-trend-pool], [data-trend-latest], [data-trend-zoom-reset]');
+      if (trendCtrl) {
+        event.stopPropagation();
+        if (trendCtrl.dataset.trendPool) {
+          trendState.pool = trendCtrl.dataset.trendPool;
+        }
+        if ('trendLatest' in trendCtrl.dataset) {
+          trendState.windowEndMs = null;
+        }
+        if ('trendZoomReset' in trendCtrl.dataset) {
+          trendState.windowHours = 48;
+          writeTrendZoom(48);
+        }
+        hideTrendCursor();
+        hideUsageTip();
+        renderUsagePanels();
+        return;
+      }
+      const control = event.target?.closest?.('[data-usage-scale], [data-usage-period], [data-usage-shift], [data-usage-calendar-toggle], [data-usage-bar], [data-usage-latest]');
       if (!control || control.disabled) {
         if (usageState.calendarOpen) closeUsageCal();
         return;
@@ -1531,22 +2311,320 @@ export function pageMount(d, options = null) {
         }
         return;
       }
-      const { usageScale, usagePeriod, usageShift } = control.dataset;
+      const { usageScale, usagePeriod, usageShift, usageBar } = control.dataset;
       if (usageScale) usageState.scale = usageScale;
-      if (usagePeriod) { usageState.period = usagePeriod; usageState.anchor = null; closeUsageCal(false); }
+      if (usagePeriod) { usageState.period = usagePeriod; usageState.anchor = null; usageState.selected = null; closeUsageCal(false); }
       if (usageShift) {
         const today = usageUi.localDay(Date.now());
         const next = usageUi.stepAnchor(usageState.anchor || today, usageState.period, Number(usageShift), today);
         usageState.anchor = next >= today ? null : next;
+        usageState.selected = null;
+        closeUsageCal(false);
+      }
+      if (usageBar) {
+        usageState.selected = usageBar;
+        syncTrendLinkForDay(usageBar);
+        closeUsageCal(false);
+      }
+      if ('usageLatest' in control.dataset) {
+        usageState.anchor = null;
+        usageState.selected = null;
+        syncTrendLinkForDay(null);
         closeUsageCal(false);
       }
       renderUsagePanels();
     });
+
+    // 折线图画布：滚轮缩放横轴、横向滚轮/拖拽平移与悬停定位线
+    const clampTrendEndMs = (endMs) => {
+      const nowMs = Date.now();
+      const snapMs = Math.min(10 * 60_000, Math.round((trendState.windowHours || 48) * 3600_000 * 0.08));
+      if (!Number.isFinite(endMs) || endMs >= nowMs - snapMs) return null;
+      const earliestMs = (trendState.view?.earliestSec || Math.floor(nowMs / 1000)) * 1000;
+      const minEndMs = Math.min(nowMs, earliestMs + Math.min(3600_000, (trendState.windowHours || 48) * 3600_000));
+      return Math.max(minEndMs, Math.round(endMs));
+    };
+    const updateTrendHover = (canvasEl, clientX, clientY) => {
+      const view = trendState.view;
+      if (!view || !view.hasData || !canvasEl) return;
+      const svgEl = canvasEl.querySelector('.trend-svg');
+      if (!svgEl) return;
+      const rect = svgEl.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratioX = (clientX - rect.left) / rect.width;
+      const hit = trendUi.hitTestTrend(view, ratioX, usageState.language);
+      if (!hit) { hideTrendCursor(); hideUsageTip(); return; }
+      const cursor = svgEl.querySelector('[data-trend-cursor]');
+      const dot5h = svgEl.querySelector('[data-trend-dot-5h]');
+      const dotWk = svgEl.querySelector('[data-trend-dot-wk]');
+      if (cursor) {
+        cursor.setAttribute('x1', hit.x.toFixed(1));
+        cursor.setAttribute('x2', hit.x.toFixed(1));
+        cursor.style.display = '';
+      }
+      if (dot5h) {
+        if (hit.y5h !== null) {
+          dot5h.setAttribute('cx', hit.x.toFixed(1));
+          dot5h.setAttribute('cy', hit.y5h.toFixed(1));
+          dot5h.style.display = '';
+        } else {
+          dot5h.style.display = 'none';
+        }
+      }
+      if (dotWk) {
+        if (hit.yWk !== null) {
+          dotWk.setAttribute('cx', hit.x.toFixed(1));
+          dotWk.setAttribute('cy', hit.yWk.toFixed(1));
+          dotWk.style.display = '';
+        } else {
+          dotWk.style.display = 'none';
+        }
+      }
+      showTipAtPoint(hit.tip, clientX, clientY);
+    };
+
+    let panCtx = null;
+    pop.addEventListener('wheel', event => {
+      const canvasEl = event.target?.closest?.('[data-trend-canvas]');
+      if (!canvasEl || !trendState.view) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // 横向滚轮执行左右平移
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY) && event.deltaX !== 0) {
+        const baseEnd = trendState.windowEndMs ?? Date.now();
+        const stepMs = (event.deltaX > 0 ? 1 : -1) * Math.max(5 * 60_000, Math.round((trendState.windowHours || 48) * 3600_000 * 0.15));
+        const next = clampTrendEndMs(baseEnd + stepMs);
+        if (next !== trendState.windowEndMs) {
+          trendState.windowEndMs = next;
+          hideTrendCursor();
+          hideUsageTip();
+          renderUsagePanels();
+        }
+        return;
+      }
+      // 纵向滚轮执行横轴缩放
+      if (!event.deltaY) return;
+      const nowMs = Date.now();
+      if (nowMs - (trendState.lastWheelZoomAt || 0) < 80) return;
+      trendState.lastWheelZoomAt = nowMs;
+      const curHours = trendState.windowHours || 48;
+      let idx = TREND_ZOOM_HOURS.indexOf(curHours);
+      if (idx < 0) {
+        idx = TREND_ZOOM_HOURS.findIndex(h => h >= curHours);
+        if (idx < 0) idx = TREND_ZOOM_HOURS.length - 1;
+      }
+      const nextIdx = Math.max(0, Math.min(TREND_ZOOM_HOURS.length - 1, idx + (event.deltaY > 0 ? 1 : -1)));
+      const nextHours = TREND_ZOOM_HOURS[nextIdx];
+      if (nextHours === curHours) return;
+      // 历史查看态围绕鼠标焦点位置缩放；实时态保持右端贴齐最新时刻
+      if (trendState.windowEndMs !== null) {
+        const svgEl = canvasEl.querySelector('.trend-svg');
+        const rect = svgEl ? svgEl.getBoundingClientRect() : canvasEl.getBoundingClientRect();
+        const ratio = rect.width > 0 ? Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) : 0.5;
+        const oldSpanMs = curHours * 3600_000;
+        const newSpanMs = nextHours * 3600_000;
+        const focusMs = trendState.windowEndMs - (1 - ratio) * oldSpanMs;
+        trendState.windowEndMs = clampTrendEndMs(focusMs + (1 - ratio) * newSpanMs);
+      }
+      trendState.windowHours = nextHours;
+      writeTrendZoom(nextHours);
+      hideTrendCursor();
+      hideUsageTip();
+      renderUsagePanels();
+    }, { passive: false });
+
+    let dragCtx = null;
+    let resizeCtx = null;
+    const onWinPointerMove = event => {
+      if (resizeCtx) {
+        const dx = event.clientX - resizeCtx.startX;
+        const dy = event.clientY - resizeCtx.startY;
+        const margin = 8;
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 720;
+        const dir = resizeCtx.dir;
+        let left = resizeCtx.origLeft;
+        let top = resizeCtx.origTop;
+        let width = resizeCtx.origWidth;
+        let height = resizeCtx.origHeight;
+        const rightEdge = resizeCtx.origLeft + resizeCtx.origWidth;
+        const bottomEdge = resizeCtx.origTop + resizeCtx.origHeight;
+        if (dir.includes('e')) {
+          width = Math.max(POP_MIN_W, Math.min(vw - margin - left, resizeCtx.origWidth + dx));
+        }
+        if (dir.includes('w')) {
+          const maxLeft = rightEdge - POP_MIN_W;
+          left = Math.max(margin, Math.min(maxLeft, resizeCtx.origLeft + dx));
+          width = rightEdge - left;
+        }
+        if (dir.includes('s')) {
+          height = Math.max(POP_MIN_H, Math.min(vh - margin - top, resizeCtx.origHeight + dy));
+        }
+        if (dir.includes('n')) {
+          const maxTop = bottomEdge - POP_MIN_H;
+          top = Math.max(margin, Math.min(maxTop, resizeCtx.origTop + dy));
+          height = bottomEdge - top;
+        }
+        pinState.x = Math.round(left);
+        pinState.y = Math.round(top);
+        pinState.w = Math.round(width);
+        pinState.h = Math.round(height);
+        pop.style.bottom = 'auto';
+        pop.style.left = pinState.x + 'px';
+        pop.style.top = pinState.y + 'px';
+        pop.style.width = pinState.w + 'px';
+        pop.style.height = pinState.h + 'px';
+        pop.dataset.resized = 'true';
+        if (usageState.calendarOpen) positionUsageCal();
+        return;
+      }
+      if (dragCtx) {
+        const dx = event.clientX - dragCtx.startX;
+        const dy = event.clientY - dragCtx.startY;
+        const margin = 8;
+        const pr = pop.getBoundingClientRect();
+        const maxX = Math.max(margin, window.innerWidth - (pr.width || 250) - margin);
+        const maxY = Math.max(margin, window.innerHeight - (pr.height || 180) - margin);
+        pinState.x = Math.round(Math.max(margin, Math.min(maxX, dragCtx.origLeft + dx)));
+        pinState.y = Math.round(Math.max(margin, Math.min(maxY, dragCtx.origTop + dy)));
+        pop.style.bottom = 'auto';
+        pop.style.left = pinState.x + 'px';
+        pop.style.top = pinState.y + 'px';
+        if (usageState.calendarOpen) positionUsageCal();
+        return;
+      }
+      if (panCtx) {
+        const dx = event.clientX - panCtx.startX;
+        const spanMs = (trendState.view?.windowHours || 48) * 3600_000;
+        const shiftMs = -(dx / Math.max(120, panCtx.width)) * spanMs;
+        const next = clampTrendEndMs(panCtx.startEndMs + shiftMs);
+        if (next !== trendState.windowEndMs) {
+          trendState.windowEndMs = next;
+          renderUsagePanels();
+        }
+      }
+    };
+    const onWinPointerUp = () => {
+      if (resizeCtx) {
+        resizeCtx = null;
+        pinState.resizing = false;
+        popRoot.removeAttribute('data-resizing');
+        writePinPrefs({ pinned: true, x: pinState.x, y: pinState.y, w: pinState.w, h: pinState.h });
+      }
+      if (dragCtx) {
+        dragCtx = null;
+        pinState.dragging = false;
+        popRoot.removeAttribute('data-dragging');
+        writePinPrefs({ pinned: true, x: pinState.x, y: pinState.y, w: pinState.w, h: pinState.h });
+      }
+      if (panCtx) {
+        const oldCanvas = panCtx.canvasEl;
+        panCtx = null;
+        trendState.panning = false;
+        if (oldCanvas) oldCanvas.removeAttribute('data-panning');
+      }
+    };
+    window.addEventListener('pointermove', onWinPointerMove);
+    window.addEventListener('pointerup', onWinPointerUp);
+    window.addEventListener('pointercancel', onWinPointerUp);
+
+    pop.addEventListener('dblclick', event => {
+      if (!pinState.sticky) return;
+      if (!event.target?.closest?.('[data-resize]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      pinState.w = null;
+      pinState.h = null;
+      applyPopSize();
+      positionPop();
+      writePinPrefs({ pinned: true, x: pinState.x, y: pinState.y, w: null, h: null });
+    });
+
+    pop.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      const resizeHandle = pinState.sticky ? event.target?.closest?.('[data-resize]') : null;
+      if (resizeHandle) {
+        event.preventDefault();
+        event.stopPropagation();
+        hideUsageTip();
+        hideTrendCursor();
+        const rect = pop.getBoundingClientRect();
+        resizeCtx = {
+          dir: resizeHandle.dataset.resize || 'se',
+          startX: event.clientX,
+          startY: event.clientY,
+          origLeft: rect.left,
+          origTop: rect.top,
+          origWidth: rect.width,
+          origHeight: rect.height,
+        };
+        pinState.resizing = true;
+        popRoot.setAttribute('data-resizing', 'true');
+        return;
+      }
+      const canvasEl = event.target?.closest?.('[data-trend-canvas]');
+      if (canvasEl && trendState.view) {
+        event.stopPropagation();
+        hideTrendCursor();
+        hideUsageTip();
+        const rect = canvasEl.getBoundingClientRect();
+        panCtx = {
+          canvasEl,
+          startX: event.clientX,
+          width: rect.width || 280,
+          startEndMs: trendState.windowEndMs ?? Date.now(),
+        };
+        trendState.panning = true;
+        canvasEl.setAttribute('data-panning', 'true');
+        return;
+      }
+      if (!pinState.sticky) return;
+      if (event.target?.closest?.('button, a, input, select, textarea, [data-usage-bar], [data-usage-tip], .usage-heat, .usage-models')) return;
+      const popRect = pop.getBoundingClientRect();
+      if (event.clientY - popRect.top > 40) return;
+      event.preventDefault();
+      hideUsageTip();
+      hideTrendCursor();
+      dragCtx = {
+        startX: event.clientX,
+        startY: event.clientY,
+        origLeft: popRect.left,
+        origTop: popRect.top,
+      };
+      pinState.dragging = true;
+      popRoot.setAttribute('data-dragging', 'true');
+    });
+
+    pop.addEventListener('pointermove', event => {
+      if (panCtx || dragCtx) return;
+      const canvasEl = event.target?.closest?.('[data-trend-canvas]');
+      if (canvasEl) {
+        updateTrendHover(canvasEl, event.clientX, event.clientY);
+      }
+    });
+    pop.addEventListener('pointerleave', () => {
+      if (!panCtx) {
+        hideTrendCursor();
+        if (!usageState.tipTarget) hideUsageTip();
+      }
+    });
+
     pop.addEventListener('pointerover', event => {
+      if (panCtx || dragCtx) return;
+      if (event.target?.closest?.('[data-trend-canvas]')) return;
       const target = event.target?.closest?.('[data-usage-tip]');
       if (target) showUsageTip(target);
     });
     pop.addEventListener('pointerout', event => {
+      const canvasEl = event.target?.closest?.('[data-trend-canvas]');
+      if (canvasEl) {
+        const relCanvas = event.relatedTarget?.closest?.('[data-trend-canvas]');
+        if (relCanvas !== canvasEl) {
+          hideTrendCursor();
+          hideUsageTip();
+        }
+        return;
+      }
       const target = event.target?.closest?.('[data-usage-tip]');
       if (!target) return;
       const related = event.relatedTarget?.closest?.('[data-usage-tip]');
@@ -1554,16 +2632,25 @@ export function pageMount(d, options = null) {
     });
     pop.addEventListener('scroll', () => {
       hideUsageTip();
+      hideTrendCursor();
+      if (usageState.calendarOpen) closeUsageCal();
+    }, { passive: true });
+    pop.querySelector('[data-el="popScroll"]')?.addEventListener('scroll', () => {
+      hideUsageTip();
+      hideTrendCursor();
       if (usageState.calendarOpen) closeUsageCal();
     }, { passive: true });
 
     const onDocClick = event => {
-      if (!grpQuota.classList.contains('pinned')) return;
+      if (pinState.sticky || !grpQuota.classList.contains('pinned')) return;
       const path = event.composedPath?.() || [];
       if (!path.includes(grpQuota) && !path.includes(pop) && (!usageCalEl || !path.includes(usageCalEl))) closePinned();
     };
     const onKeyDown = event => {
-      if (event.key === 'Escape' && (grpQuota.classList.contains('pinned') || usageState.calendarOpen)) closePinned();
+      if (event.key === 'Escape') {
+        if (usageState.calendarOpen) { closeUsageCal(); return; }
+        if (!pinState.sticky && grpQuota.classList.contains('pinned')) closePinned();
+      }
     };
     const onViewportChange = () => {
       if (popRoot.classList.contains('open') || popRoot.classList.contains('pinned')) {
@@ -1579,15 +2666,22 @@ export function pageMount(d, options = null) {
     const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { root._scheduleLayout?.(); onViewportChange(); }) : null;
     if (ro && footerLeft.parentElement) ro.observe(footerLeft.parentElement);
 
+    host._activateSticky = activateSticky;
+    host._readPinPrefs = readPinPrefs;
     host._dispose = () => {
       if (closeTimer) clearTimeout(closeTimer);
       clearTimeout(root._layoutTimer);
       hideUsageTip();
+      hideTrendCursor();
       closeUsageCal(false);
+      if (globalThis.__agyCapsuleStickyHost === host) globalThis.__agyCapsuleStickyHost = null;
       document.removeEventListener('click', onDocClick, true);
       document.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onViewportChange, true);
       window.removeEventListener('scroll', onViewportChange, true);
+      window.removeEventListener('pointermove', onWinPointerMove);
+      window.removeEventListener('pointerup', onWinPointerUp);
+      window.removeEventListener('pointercancel', onWinPointerUp);
       ro?.disconnect();
       footerLeft.classList.remove('dk-fl-squeezed');
       for (const child of footerLeft.children) {
@@ -1598,6 +2692,8 @@ export function pageMount(d, options = null) {
       if (host._ctxHost) host._ctxHost._mergedBtn = null;
       host._ctxHost?.remove();
       host._ctxHost = null;
+      host._remoteHost?.remove();
+      host._remoteHost = null;
       host.remove();
     };
   } else {
@@ -1618,6 +2714,10 @@ export function pageMount(d, options = null) {
   const ctxView = options?.view || footerLeft.closest('[data-testid="conversation-view"]') || null;
   const ctxPrimary = options?.primary !== false;
   host._ctxHost = mountContextBadge(footerLeft, ctxView, ctxPrimary, d, host._ctxHost || null);
+  const prevRemoteHidden = host._remoteHost ? host._remoteHost.hidden : true;
+  host._remoteHost = mountGitRemoteButton(footerLeft, ctxView, ctxPrimary, d, host._remoteHost || null);
+  const nextRemoteHidden = host._remoteHost ? host._remoteHost.hidden : true;
+  const remoteVisibilityChanged = prevRemoteHidden !== nextRemoteHidden;
 
   // 应用字体大小与字重
   const fs = d.prefs?.footerFontSize;
@@ -1632,9 +2732,10 @@ export function pageMount(d, options = null) {
   host.style.display = showCapsule ? 'contents' : 'none';
   if (popHost) popHost.style.display = showCapsule ? '' : 'none';
   if (!showCapsule) {
-    root._closePinned?.();
+    root._closePinned?.(true);
     return 'hidden';
   }
+  if (remoteVisibilityChanged) root._lastLayoutSig = '';
 
   const grpQuota = root.querySelector('[data-el="grpQuota"]');
   const quotaPill = grpQuota.querySelector('.dk-pill');
@@ -1655,6 +2756,19 @@ export function pageMount(d, options = null) {
     uState.dailyWeeklyHistory = d.dailyWeeklyHistory || null;
     uState.prefs = d.prefs || null;
     uState.language = detailLang;
+  }
+  const tState = root._trendState;
+  if (tState) {
+    tState.history = d.quotaHistory ?? null;
+    tState.quotaGroups = Array.isArray(d.rawQuotaGroups) ? d.rawQuotaGroups : [];
+  }
+  root._syncPinBtnUi?.();
+  if (!root._pinRestored && options?.primary !== false) {
+    root._pinRestored = true;
+    const savedPin = host._readPinPrefs?.();
+    if (savedPin?.pinned && !globalThis.__agyCapsuleStickyHost) {
+      host._activateSticky?.(savedPin.x, savedPin.y, false, savedPin.w, savedPin.h);
+    }
   }
   if (popRoot && (popRoot.classList.contains('open') || popRoot.classList.contains('pinned'))) {
     root._flushPopContent?.();
@@ -1861,7 +2975,7 @@ function installRuntime(owner, hash) {
   for (const el of document.querySelectorAll('.dk-native-ctx-merged')) {
     el.classList.remove('dk-native-ctx-merged');
   }
-  for (const el of document.querySelectorAll('[data-agy-capsule-pop], [data-agy-capsule-ctx]')) {
+  for (const el of document.querySelectorAll('[data-agy-capsule-pop], [data-agy-capsule-ctx], [data-agy-capsule-git-remote]')) {
     if (el.dataset.instanceTs !== String(owner)) el.remove();
   }
 
@@ -1872,6 +2986,7 @@ function installRuntime(owner, hash) {
   let cachedViewSource = null;
   let observerTimer = null;
   let activityTimer = null;
+  let gitSyncTimer = null;
   const mainHosts = new Map();
 
   const getView = () => {
@@ -1934,10 +3049,52 @@ function installRuntime(owner, hash) {
     return { panes: [...mainHosts.values()] };
   };
 
+  const notifyGitSync = () => {
+    if (disposed || gitSyncTimer) return;
+    gitSyncTimer = setTimeout(() => {
+      gitSyncTimer = null;
+      if (disposed) return;
+      try { window.__agyCapsuleGitSync?.(''); } catch {}
+    }, 60);
+  };
+
+  const collectWorkspaces = panes => {
+    const byId = new Map();
+    for (const entry of panes) {
+      const info = readConversationWorkspaceUris(entry.footer, entry.view, entry.primary);
+      if (!info.conversationId || !info.uris.length) continue;
+      if (!byId.has(info.conversationId)) byId.set(info.conversationId, info.uris);
+    }
+    return [...byId.entries()].map(([conversationId, uris]) => ({ conversationId, uris }));
+  };
+
+  const syncPaneWorkspace = entry => {
+    if (!entry?.host) return false;
+    const info = readConversationWorkspaceUris(entry.footer, entry.view, entry.primary);
+    const sig = `${info.conversationId}|${info.uris.join('\0')}`;
+    if (entry.lastWorkspaceSig === sig) return false;
+    entry.lastWorkspaceSig = sig;
+    if (latestData) {
+      const prevHidden = entry.host._remoteHost ? entry.host._remoteHost.hidden : true;
+      entry.host._remoteHost = mountGitRemoteButton(entry.footer, entry.view, entry.primary, {
+        prefs: latestData.prefs,
+        gitRemotes: latestData.gitRemotes || null,
+        instanceTs: owner,
+      }, entry.host._remoteHost || null);
+      const nextHidden = entry.host._remoteHost ? entry.host._remoteHost.hidden : true;
+      if (prevHidden !== nextHidden) {
+        const root = entry.host.shadowRoot?.getElementById('deck-metrics-strip');
+        if (root) { root._lastLayoutSig = ''; root._scheduleLayout?.(); }
+      }
+    }
+    notifyGitSync();
+    return true;
+  };
+
   // 防抖监听 DOM 变化：忽略插件自身节点变更；仅在新增输入框或模型文本变化时更新。
   const isOwnNode = node => {
     const el = node?.nodeType === 1 ? node : node?.parentElement;
-    return Boolean(el?.closest?.('[data-agy-capsule-main], [data-agy-capsule-pop], [data-agy-capsule-ctx]'));
+    return Boolean(el?.closest?.('[data-agy-capsule-main], [data-agy-capsule-pop], [data-agy-capsule-ctx], [data-agy-capsule-git-remote]'));
   };
   const readModelText = (footerLeft, host) => {
     let mt = '';
@@ -1959,9 +3116,11 @@ function installRuntime(owner, hash) {
           if (viewData) {
             pageMount(viewData, { footer: entry.footer, view: entry.view, primary: entry.primary });
             entry.host = entry.footer.querySelector(':scope > [data-agy-capsule-main]');
+            syncPaneWorkspace(entry);
           }
           continue;
         }
+        syncPaneWorkspace(entry);
         const root = entry.host.shadowRoot?.getElementById('deck-metrics-strip');
         if (!root) continue;
         const mt = readModelText(entry.footer, entry.host);
@@ -1977,12 +3136,13 @@ function installRuntime(owner, hash) {
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
   }
 
-  // 每 2 秒轻量刷新内存中的上下文占用（零 CDP 通信，无变化不改 DOM）。
+  // 每 2 秒轻量刷新内存中的上下文占用与工作区变更（零 CDP 通信，无变化不改 DOM）。
   const contextTimer = setInterval(() => {
     if (disposed || document.hidden || !latestData) return;
     for (const entry of mainHosts.values()) {
       if (!entry.host) continue;
       entry.host._ctxHost = mountContextBadge(entry.footer, entry.view, entry.primary, { prefs: latestData.prefs, instanceTs: owner }, entry.host._ctxHost || null);
+      syncPaneWorkspace(entry);
     }
   }, 2_000);
 
@@ -2009,6 +3169,7 @@ function installRuntime(owner, hash) {
         loadedMain: panes.length > 0 && panes.every(p => Boolean(p.host && p.footer.contains(p.host))),
         pageActive: isPageActive(),
         manualQuotaRefreshSeq,
+        workspaces: collectWorkspaces(panes),
       };
     },
     apply(next, path, caller) {
@@ -2016,6 +3177,10 @@ function installRuntime(owner, hash) {
       if (caller !== owner || disposed || path !== location.pathname) return false;
       latestData = next;
       const { panes } = sync(true);
+      for (const entry of panes) {
+        const info = readConversationWorkspaceUris(entry.footer, entry.view, entry.primary);
+        entry.lastWorkspaceSig = `${info.conversationId}|${info.uris.join('\0')}`;
+      }
       return panes.length > 0;
     },
     dispose() {
@@ -2023,6 +3188,7 @@ function installRuntime(owner, hash) {
       disposed = true;
       clearTimeout(observerTimer);
       clearTimeout(activityTimer);
+      clearTimeout(gitSyncTimer);
       clearInterval(contextTimer);
       clearInterval(countdownTimer);
       window.removeEventListener('focus', notifyActivityChange);
@@ -2035,7 +3201,7 @@ function installRuntime(owner, hash) {
       for (const el of document.querySelectorAll('.dk-native-ctx-merged')) {
         el.classList.remove('dk-native-ctx-merged');
       }
-      for (const el of document.querySelectorAll('[data-agy-capsule-pop], [data-agy-capsule-ctx]')) el.remove();
+      for (const el of document.querySelectorAll('[data-agy-capsule-pop], [data-agy-capsule-ctx], [data-agy-capsule-git-remote]')) el.remove();
       if (globalThis.__agyCapsuleDeck === api) delete globalThis.__agyCapsuleDeck;
     },
   };
@@ -2055,10 +3221,15 @@ export function buildRuntimeBundle(owner = INSTANCE_TS) {
     formatCompactTokens,
     findContextMountTarget,
     mountContextBadge,
+    conversationFolders,
+    readConversationWorkspaceUris,
+    findGitRemoteMountTarget,
+    mountGitRemoteButton,
     resolveFooterPools,
     toView,
     resetHeader,
     createUsagePresentation,
+    createQuotaTrendPresentation,
     pageMount,
     installRuntime,
   ].map(fn => fn.toString()).join('\n');
@@ -2166,6 +3337,7 @@ export function startDeckInjector(inspect, options = {}) {
   let discovery = 'unknown', noAnchorSince = null, failedRounds = 0;
   const now = options.now || Date.now;
   const composerOrigin = options.composerOrigin ?? createComposerOriginResolver(options.productRoots, options.env, now, { verify: options.verifyOrigin });
+  const allowedRemoteUrls = new Set();
 
   const scheduleTick = (delayMs = INTERVAL_MS) => {
     if (stopped) return;
@@ -2231,6 +3403,13 @@ export function startDeckInjector(inspect, options = {}) {
           try { options.onManualQuotaRefresh?.(); } catch {}
         } else if (message.method === 'Runtime.bindingCalled' && message.params?.name === '__agyCapsuleActivity') {
           void tick();
+        } else if (message.method === 'Runtime.bindingCalled' && message.params?.name === '__agyCapsuleGitSync') {
+          scheduleTick(30);
+        } else if (message.method === 'Runtime.bindingCalled' && message.params?.name === '__agyCapsuleOpenUrl') {
+          const url = typeof message.params?.payload === 'string' ? message.params.payload.trim() : '';
+          if (url && allowedRemoteUrls.has(url)) {
+            try { options.onOpenExternalUrl?.(url, allowedRemoteUrls); } catch {}
+          }
         }
         const callback = entry.pending.get(message.id);
         if (callback) { entry.pending.delete(message.id); callback(message); }
@@ -2248,6 +3427,8 @@ export function startDeckInjector(inspect, options = {}) {
       command(entry, 'Runtime.enable', {}),
       command(entry, 'Runtime.addBinding', { name: '__agyCapsuleRefresh' }),
       command(entry, 'Runtime.addBinding', { name: '__agyCapsuleActivity' }),
+      command(entry, 'Runtime.addBinding', { name: '__agyCapsuleGitSync' }),
+      command(entry, 'Runtime.addBinding', { name: '__agyCapsuleOpenUrl' }),
     ]);
     if (!enabled) {
       retire(entry, target.id);
@@ -2359,7 +3540,34 @@ export function startDeckInjector(inspect, options = {}) {
           const data = await Promise.resolve().then(() => inspect()).catch(() => null);
           let loadedMain = Boolean(state.loadedMain);
           if (data && !stopped) {
-            const payload = JSON.stringify(data);
+            let gitRemotes = null;
+            if (data.prefs?.showGitRemoteInFooter !== false && Array.isArray(state.workspaces) && typeof options.resolveGitRemote === 'function') {
+              const entries = [];
+              for (const ws of state.workspaces) {
+                const cid = typeof ws?.conversationId === 'string' ? ws.conversationId : '';
+                if (!cid || !Array.isArray(ws?.uris) || !ws.uris.length) continue;
+                try {
+                  const remote = options.resolveGitRemote(ws.uris);
+                  if (remote?.url) {
+                    entries.push([cid, remote]);
+                    allowedRemoteUrls.add(remote.url);
+                  }
+                } catch {}
+              }
+              if (entries.length) {
+                entries.sort((a, b) => a[0].localeCompare(b[0]));
+                gitRemotes = Object.fromEntries(entries);
+              }
+            }
+            if (allowedRemoteUrls.size > 256) {
+              allowedRemoteUrls.clear();
+              if (gitRemotes) {
+                for (const remote of Object.values(gitRemotes)) {
+                  if (remote?.url) allowedRemoteUrls.add(remote.url);
+                }
+              }
+            }
+            const payload = JSON.stringify(gitRemotes ? { ...data, gitRemotes } : data);
             if (entry.lastPayload !== payload || entry.lastPath !== state.path || !state.loadedMain) {
               const applied = await run(`globalThis.__agyCapsuleDeck?.apply(${payload},${JSON.stringify(state.path)},${owner})??false`);
               if (applied === 'superseded') { superseded = true; return { kind: 'superseded' }; }
